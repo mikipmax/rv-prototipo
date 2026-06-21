@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 data/raw/*.csv
 data/processed/*.csv
+reports/*.stl
+reports/*.png
+reports/cad-*.txt
