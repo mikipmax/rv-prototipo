@@ -19,13 +19,15 @@ HEAD-01 representa la interfaz naso-oral. Antes de cada corrida se registran su 
 El leak-check se ejecuta antes de cada corrida y sin desmontar ni mover después la interfaz mascarilla-cabezal:
 
 1. Instalar una placa impermeable temporal que selle completamente cartucho y bypass. Verificar y registrar primero la fuga propia de la placa.
-2. Mediante la línea del pulmón, aplicar en la zona respiratoria una presión relativa al ambiente de -100 Pa.
-3. Estabilizar durante 10 s y después mantener y medir durante 30 s. Registrar presión zona-respiratoria versus ambiente y el caudal de compensación Q_makeup necesario en línea para sostenerla.
+2. Conectar LFLOW-01 en la línea de pulmón/compensación y, mediante esa línea, aplicar en la zona respiratoria una presión relativa al ambiente de -100 Pa.
+3. Estabilizar durante 10 s y después mantener y medir durante 30 s. Registrar presión zona-respiratoria versus ambiente y Q_makeup medido explícitamente por LFLOW-01 en la línea de pulmón/compensación. FLOW-01 permanece en la ruta externa y no se usa para Q_makeup.
 4. Repetir el procedimiento a +100 Pa.
 5. Calcular por dirección: leak% = abs(Q_makeup) / 30 L/min * 100.
 6. Cada dirección debe cumplir leak% <=5%, equivalente a abs(Q_makeup) <=1.5 L/min. Si cualquiera falla, la corrida es inválida.
 7. Registrar temperatura y HR, montaje, presión media y dispersión, caudal de compensación medio y dispersión, sentido de presión e ID de la placa.
 8. Retirar la placa y colocar cartucho y bypass en el estado de ensayo sin mover el sello mascarilla-cabezal. Cualquier movimiento del sello obliga a repetir el leak-check.
+
+Por cada leak-check se registran ID y número de serie de LFLOW-01, calibración vigente, resultado del cero y canal de adquisición. Después del leak-check, LFLOW-01 se retira o se aísla mediante una válvula sin volumen comunicado; no añade volumen a la ruta respiratoria durante el ensayo normal.
 
 Para cada sensor y toma se registran posición, ID y longitud de tubing, diámetro y volumen interno. Todos los volúmenes añadidos se suman al cálculo del espacio muerto. Ninguna toma puede puentear el cartucho ni alterar la comparación entre configuraciones.
 

@@ -9,4 +9,5 @@ PART-01,1,partículas,contador óptico; 0.3–10 µm; caudal y tiempo de muestre
 LUNG-01,1,simulador,"0.3 a 1.5 L/ciclo; 8 a 30 rpm",verificación volumétrica
 ENV-01,1,recinto,6 a 22 C; 20 a 80% HR; referencia independiente calibrada con tolerancia <=0.3 C y <=2% HR,"verificación en 6, 16 y 22 C y HR relevantes"
 EXH-01,1,exhalación,"34 +/-1 C; 95 a 100% HR",TRH de referencia
+LFLOW-01,1,caudal de compensación de fuga,bidireccional al menos -5 a +5 L/min; resolución <=0.01 L/min; error o incertidumbre expandida <=0.05 L/min alrededor de ±1.5 L/min,"contra patrón en -1.5, -0.5, 0, +0.5 y +1.5 L/min antes de campaña; cero por corrida"
 HEAD-01,1,cabezal naso-oral y sello,geometría y volumen interno medidos; puertos definidos; interfaz y sello repetibles,prueba de fuga y registro de montaje por corrida
