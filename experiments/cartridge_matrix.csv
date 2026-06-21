@@ -1,0 +1,13 @@
+variant_id,medium,thickness_mm,frontal_area_cm2,replicates
+V01,cellulose,4,24,3
+V02,cellulose,4,36,3
+V03,cellulose,8,24,3
+V04,cellulose,8,36,3
+V05,polyester_spacer,4,24,3
+V06,polyester_spacer,4,36,3
+V07,polyester_spacer,8,24,3
+V08,polyester_spacer,8,36,3
+V09,hybrid,4,24,3
+V10,hybrid,4,36,3
+V11,hybrid,8,24,3
+V12,hybrid,8,36,3
