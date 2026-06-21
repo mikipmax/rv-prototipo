@@ -1,14 +1,96 @@
 """Evaluación estricta del bypass HME; exclusivamente para banco."""
 
 from dataclasses import dataclass
+import csv
+import hashlib
+import io
 import math
+import os
+from pathlib import Path
 import re
+import tempfile
 from typing import Iterable
 
 
 CONDITIONS = ("dry", "wet", "blocked")
 FLOWS = (30, 60)
 SHA256_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
+BYPASS_SEQUENCE_SCHEMA_VERSION = "bypass-sequence-v1"
+CANONICAL_BYPASS_OBSERVATIONS = tuple(
+    (flow, condition, cycle)
+    for flow in FLOWS
+    for condition, count in (("dry", 100), ("wet", 20), ("blocked", 20))
+    for cycle in range(1, count + 1)
+)
+
+
+def expected_bypass_sequence(seed: int) -> tuple[tuple[int, str, int], ...]:
+    """Return the reproducible 280-run permutation for ``seed``.
+
+    Ordering is independent of Python's pseudo-random implementation: each
+    canonical observation is keyed by SHA-256 and the tuple is the tie-breaker.
+    """
+    if type(seed) is not int:
+        raise TypeError("seed")
+
+    def ordering_key(item: tuple[int, str, int]) -> tuple[bytes, tuple[int, str, int]]:
+        flow, condition, cycle = item
+        material = (
+            f"{BYPASS_SEQUENCE_SCHEMA_VERSION}|{seed}|{flow}|{condition}|{cycle}"
+        ).encode("utf-8")
+        return hashlib.sha256(material).digest(), item
+
+    return tuple(sorted(CANONICAL_BYPASS_OBSERVATIONS, key=ordering_key))
+
+
+def write_bypass_schedule(path: object, configuration_id: str, seed: int) -> str:
+    """Atomically write a frozen CSV schedule and return its SHA-256."""
+    _required_text("configuration_id", configuration_id)
+    sequence = expected_bypass_sequence(seed)
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(
+        (
+            "schema_version",
+            "configuration_id",
+            "random_seed",
+            "sequence_index",
+            "flow_lpm",
+            "condition",
+            "cycle",
+        )
+    )
+    for index, (flow, condition, cycle) in enumerate(sequence, start=1):
+        writer.writerow(
+            (
+                BYPASS_SEQUENCE_SCHEMA_VERSION,
+                configuration_id,
+                seed,
+                index,
+                flow,
+                condition,
+                cycle,
+            )
+        )
+    payload = buffer.getvalue().encode("utf-8")
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=str(destination.parent), prefix=f".{destination.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as temporary:
+            temporary.write(payload)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, destination)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _number(name: str, value: object, *, positive: bool = False) -> None:
@@ -222,6 +304,33 @@ def evaluate_configuration(
         failures.append("índice de secuencia duplicado")
     if set(sequence) != set(range(1, len(expected) + 1)):
         failures.append("secuencia exacta requerida: 1..280")
+
+    if len(observations) == len(expected) and (
+        len(sequence) != len(set(sequence))
+        or set(sequence) != set(range(1, len(expected) + 1))
+    ):
+        raise ValueError("secuencia exacta requerida: sequence_index 1..280 sin duplicados")
+
+    # The schedule is an input-control gate, not an acceptance criterion.
+    # Reject a complete campaign whose indexed observations do not match the
+    # permutation frozen from its seed before inspecting any measurements.
+    seeds = {row.random_seed for row in observations}
+    if (
+        len(observations) == len(expected)
+        and len(seeds) == 1
+        and set(sequence) == set(range(1, len(expected) + 1))
+    ):
+        indexed = {row.sequence_index: row for row in observations}
+        expected_sequence = expected_bypass_sequence(next(iter(seeds)))
+        for index, expected_observation in enumerate(expected_sequence, start=1):
+            row = indexed[index]
+            actual_observation = (row.flow_lpm, row.condition, row.cycle)
+            if actual_observation != expected_observation:
+                raise ValueError(
+                    "secuencia no coincide con permutación esperada "
+                    f"en sequence_index {index}: {actual_observation!r} != "
+                    f"{expected_observation!r}"
+                )
 
     for row in observations:
         key = (row.condition, row.flow_lpm, row.cycle)

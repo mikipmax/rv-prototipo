@@ -28,7 +28,22 @@ Antes de cada rampa, el caudal inicial debe ser exactamente 0 L/min. La rampa pa
 
 Una configuración contiene exactamente 280 observaciones: para cada flujo de 30 y 60 L/min, **100 ciclos secos**, **20 ciclos húmedos** y **20 ciclos con vía principal bloqueada**. Son 140 observaciones por flujo y **560 eventos medidos** (280 aperturas + 280 cierres).
 
-Generar el orden aleatorio antes del ensayo con una semilla entera registrada e idéntica en todas las filas. Guardar `sequence_index` único y exactamente completo de 1 a 280. La semilla y el orden se congelan antes de medir; no reordenar, promediar ni omitir resultados.
+Generar el orden pseudoaleatorio determinista antes del ensayo con una semilla entera registrada e idéntica en todas las filas. Guardar `sequence_index` único y exactamente completo de 1 a 280. La semilla y el orden se congelan antes de medir; no reordenar, promediar ni omitir resultados.
+
+El algoritmo normativo es `expected_bypass_sequence(seed)`: parte de las 280 tuplas canónicas `(flow_lpm, condition, cycle)` (30 y 60 L/min; `dry` 1..100, `wet` 1..20 y `blocked` 1..20). Para cada tupla calcula SHA-256 sobre los bytes UTF-8 de `bypass-sequence-v1|seed|flow|condition|cycle`, sin espacios. Ordena ascendentemente por los 32 bytes del digest y usa la propia tupla como desempate. No usa `random.Random`; por ello el resultado no depende de la versión de Python.
+
+Antes de iniciar la primera corrida, precongelar el manifiesto y registrar el SHA-256 que devuelve la API:
+
+```python
+from hme_bench.bypass import write_bypass_schedule
+
+manifest_sha256 = write_bypass_schedule(
+    "data/raw/bypass_schedule_cfg-01.csv", "cfg-01", 20260621
+)
+print(manifest_sha256)
+```
+
+El archivo se reemplaza atómicamente y contiene solo el calendario, no resultados simulados. Copiar su SHA-256 al registro de campaña antes del ensayo. `evaluate_configuration` exige que en cada `sequence_index` la tupla observada coincida exactamente con este orden; una campaña agrupada, una permutación intercambiada o una regeneración con otra semilla se rechaza antes de evaluar presiones u otros criterios.
 
 ## Aceptación
 

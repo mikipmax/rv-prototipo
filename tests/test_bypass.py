@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 import math
 
 import pytest
@@ -10,6 +11,8 @@ from hme_bench.bypass import (
     BypassObservation,
     BypassProtocol,
     evaluate_configuration,
+    expected_bypass_sequence,
+    write_bypass_schedule,
 )
 
 
@@ -59,15 +62,19 @@ def observation(condition: str = "dry", flow_lpm: int = 30, cycle: int = 1, **ch
 
 
 def complete_campaign(**one_change) -> list[BypassObservation]:
-    rows: list[BypassObservation] = []
-    index = 1
-    for flow in (30, 60):
-        for condition, count in {"dry": 100, "wet": 20, "blocked": 20}.items():
-            for cycle in range(1, count + 1):
-                rows.append(observation(condition, flow, cycle, sequence_index=index))
-                index += 1
+    rows = [
+        observation(condition, flow, cycle, sequence_index=index)
+        for index, (flow, condition, cycle) in enumerate(
+            expected_bypass_sequence(20260621), start=1
+        )
+    ]
     if one_change:
-        rows[0] = replace(rows[0], **one_change)
+        target = next(
+            index
+            for index, row in enumerate(rows)
+            if (row.flow_lpm, row.condition, row.cycle) == (30, "dry", 1)
+        )
+        rows[target] = replace(rows[target], **one_change)
     return rows
 
 
@@ -88,10 +95,8 @@ def test_incomplete_campaign_fails(kept: int) -> None:
 def test_duplicate_cycle_and_sequence_fail() -> None:
     rows = complete_campaign()
     rows[-1] = rows[-2]
-    result = evaluate_configuration(rows)
-    assert not result.passed
-    assert any("duplicado" in failure for failure in result.failures)
-    assert any("secuencia" in failure for failure in result.failures)
+    with pytest.raises(ValueError, match="secuencia"):
+        evaluate_configuration(rows)
 
 
 @pytest.mark.parametrize(
@@ -212,9 +217,46 @@ def test_blocked_observation_requires_verified_plug(change: dict[str, object]) -
 def test_sequence_must_be_unique_exact_range_one_to_280() -> None:
     rows = complete_campaign()
     rows[0] = replace(rows[0], sequence_index=281)
-    result = evaluate_configuration(rows)
-    assert not result.passed
-    assert any("secuencia exacta" in failure for failure in result.failures)
+    with pytest.raises(ValueError, match="secuencia"):
+        evaluate_configuration(rows)
+
+
+def test_grouped_canonical_campaign_is_rejected_before_criteria() -> None:
+    rows: list[BypassObservation] = []
+    for flow in (30, 60):
+        for condition, count in {"dry": 100, "wet": 20, "blocked": 20}.items():
+            for cycle in range(1, count + 1):
+                rows.append(observation(condition, flow, cycle, sequence_index=len(rows) + 1))
+    with pytest.raises(ValueError, match="permutación esperada"):
+        evaluate_configuration(rows)
+
+
+def test_swapping_two_rows_is_rejected_before_criteria() -> None:
+    rows = complete_campaign()
+    rows[0], rows[1] = (
+        replace(rows[0], sequence_index=2),
+        replace(rows[1], sequence_index=1),
+    )
+    with pytest.raises(ValueError, match="permutación esperada"):
+        evaluate_configuration(rows)
+
+
+def test_expected_sequence_is_stable_and_seed_specific() -> None:
+    first = expected_bypass_sequence(20260621)
+    assert first == expected_bypass_sequence(20260621)
+    assert first != expected_bypass_sequence(20260622)
+    assert len(first) == len(set(first)) == 280
+
+
+def test_schedule_writer_is_atomic_manifest_with_verifiable_sha256(tmp_path) -> None:
+    path = tmp_path / "bypass_schedule.csv"
+    digest = write_bypass_schedule(path, "cfg-01", 20260621)
+    payload = path.read_bytes()
+    assert digest == hashlib.sha256(payload).hexdigest()
+    lines = payload.decode("utf-8").splitlines()
+    assert lines[0] == "schema_version,configuration_id,random_seed,sequence_index,flow_lpm,condition,cycle"
+    assert len(lines) == 281
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_baseline_protocol_is_valid_but_mutated_limits_are_rejected() -> None:
