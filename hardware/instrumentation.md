@@ -56,3 +56,9 @@ delta = downstream - upstream
 particles_above_control es verdadero cuando delta supera el mayor valor entre la incertidumbre expandida al 95% y 3σ del blanco para ese bin. El caudal y tiempo upstream/downstream deben coincidir y quedar registrados. Si la incertidumbre, el blanco o la comparación por bin no pueden cuantificarse, la corrida es inválida y no puede clasificarse como PASS.
 
 Este banco y sus protocolos son exclusivamente preclínicos. Nada se prueba en humanos.
+
+## Agregados de campaña y trazabilidad cruda
+
+El CSV de campaña contiene agregados de los canales fuente FLOW, DP y CO2. Cada fila declara window_start_s, window_end_s y source_sample_count, además del timestamp representativo y los valores agregados. Las ventanas deben cubrir las cuatro horas de forma continua, sin huecos ni solapamientos, y el conteo debe demostrar una frecuencia fuente de al menos 10 Hz.
+
+Los archivos crudos muestreados a 10 Hz o más se conservan junto con calibraciones, correcciones y trazabilidad del procesamiento. El gate automático verifica continuidad y conteo de los agregados; no reemplaza ni elimina la evidencia cruda necesaria para auditoría.

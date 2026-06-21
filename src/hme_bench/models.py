@@ -55,6 +55,9 @@ class AcceptanceResult:
 @dataclass(frozen=True)
 class CampaignMeasurement:
     timestamp_s: float
+    window_start_s: float
+    window_end_s: float
+    source_sample_count: int
     environment_id: str
     flow_lpm: float
     inlet_temp_c: float

@@ -7,12 +7,13 @@ from hme_bench.acquisition import read_campaign_measurements
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_campaign.csv"
 HEADER = (
-    "timestamp_s,environment_id,flow_lpm,inlet_temp_c,inlet_rh_percent,"
+    "timestamp_s,window_start_s,window_end_s,source_sample_count,"
+    "environment_id,flow_lpm,inlet_temp_c,inlet_rh_percent,"
     "inspired_temp_c,inspired_rh_percent,pressure_drop_pa,"
     "inspired_co2_percent,dead_space_ml,droplets_detected,"
     "particles_above_control"
 )
-VALID_ROW = "0,ac_16,30,16,25,22,60,80,0.7,40,false,false"
+VALID_ROW = "3600,0,3600,36000,ac_16,30,16,25,22,60,80,0.7,40,false,false"
 
 def test_reads_typed_campaign_measurements_and_calculates_humidity():
     measurements = read_campaign_measurements(FIXTURE)
@@ -20,6 +21,9 @@ def test_reads_typed_campaign_measurements_and_calculates_humidity():
     first = measurements[0]
     assert first.environment_id == "control"
     assert first.flow_lpm == 30.0
+    assert first.window_start_s == 0.0
+    assert first.window_end_s == 3600.0
+    assert first.source_sample_count == 36000
     assert first.humidity_gain_mg_l == pytest.approx(first.inspired_humidity_mg_l - first.inlet_humidity_mg_l)
     assert first.humidity_gain_mg_l >= 5.0
     with pytest.raises(FrozenInstanceError):
@@ -63,4 +67,13 @@ def test_campaign_reader_contextualizes_malformed_csv(tmp_path):
     p = tmp_path / "malformed.csv"
     p.write_text(f'"{HEADER}\n{VALID_ROW}\n', encoding="utf-8")
     with pytest.raises(ValueError, match=r"CSV invalido.*linea"):
+        read_campaign_measurements(p)
+
+
+@pytest.mark.parametrize("count", ["36000.0", "true", "-1", ""])
+def test_campaign_reader_requires_strict_integer_source_count(tmp_path, count):
+    p = tmp_path / "bad_count.csv"
+    row = VALID_ROW.replace(",36000,ac_16", f",{count},ac_16")
+    p.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"fila 2.*source_sample_count"):
         read_campaign_measurements(p)

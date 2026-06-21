@@ -118,6 +118,9 @@ def read_samples(path: Path) -> List[Sample]:
 
 CAMPAIGN_HEADERS = [
     "timestamp_s",
+    "window_start_s",
+    "window_end_s",
+    "source_sample_count",
     "environment_id",
     "flow_lpm",
     "inlet_temp_c",
@@ -132,8 +135,14 @@ CAMPAIGN_HEADERS = [
 ]
 CAMPAIGN_NUMERIC_FIELDS = [
     field for field in CAMPAIGN_HEADERS
-    if field not in {"environment_id", "droplets_detected", "particles_above_control"}
+    if field not in {"source_sample_count", "environment_id", "droplets_detected", "particles_above_control"}
 ]
+
+
+def _integer_value(raw_value: Optional[str], row_number: int, field: str) -> int:
+    if type(raw_value) is not str or not raw_value.isdigit():
+        raise ValueError(f"fila {row_number}, campo {field}: se requiere entero")
+    return int(raw_value)
 
 
 def _boolean_value(raw_value: Optional[str], row_number: int, field: str) -> bool:
@@ -192,6 +201,11 @@ def read_campaign_measurements(path: Path) -> tuple[CampaignMeasurement, ...]:
             measurements.append(
                 CampaignMeasurement(
                     timestamp_s=values["timestamp_s"],
+                    window_start_s=values["window_start_s"],
+                    window_end_s=values["window_end_s"],
+                    source_sample_count=_integer_value(
+                        row["source_sample_count"], row_number, "source_sample_count"
+                    ),
                     environment_id=environment_id,
                     flow_lpm=values["flow_lpm"],
                     inlet_temp_c=values["inlet_temp_c"],

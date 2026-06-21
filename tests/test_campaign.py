@@ -6,6 +6,7 @@ import pytest
 from hme_bench.acquisition import read_campaign_measurements
 from hme_bench.campaign import evaluate_campaign, to_bench_sample
 from hme_bench.protocol import load_protocol
+from hme_bench.psychrometrics import absolute_humidity_mg_l
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_campaign.csv"
 PROTOCOL = load_protocol(Path("configs/bench_protocol.json"))
@@ -24,6 +25,30 @@ def replace_one(items, predicate, **changes):
     assert changed
     return tuple(result)
 
+def replace_channels(item, **changes):
+    changed = replace(item, **changes)
+    inlet = absolute_humidity_mg_l(changed.inlet_temp_c, changed.inlet_rh_percent)
+    inspired = absolute_humidity_mg_l(changed.inspired_temp_c, changed.inspired_rh_percent)
+    return replace(
+        changed,
+        inlet_humidity_mg_l=inlet,
+        inspired_humidity_mg_l=inspired,
+        humidity_gain_mg_l=inspired - inlet,
+    )
+
+
+def replace_one_channels(items, predicate, **changes):
+    changed = False
+    result = []
+    for item in items:
+        if not changed and predicate(item):
+            item = replace_channels(item, **changes)
+            changed = True
+        result.append(item)
+    assert changed
+    return tuple(result)
+
+
 def test_complete_calibrated_campaign_passes_end_to_end():
     result = evaluate_campaign(measurements(), PROTOCOL)
     assert result.passed
@@ -38,7 +63,10 @@ def test_adapter_maps_measurement_and_calculated_values():
     sample = to_bench_sample(measurement, target_flow=30.0, retention=91.0)
     assert sample.environment_id == measurement.environment_id
     assert sample.flow_lpm == 30.0
-    assert sample.humidity_gain_mg_l == measurement.humidity_gain_mg_l
+    assert sample.humidity_gain_mg_l == pytest.approx(measurement.humidity_gain_mg_l)
+    tampered = replace(measurement, humidity_gain_mg_l=999)
+    safe_sample = to_bench_sample(tampered, target_flow=30.0, retention=91.0)
+    assert safe_sample.humidity_gain_mg_l == pytest.approx(measurement.humidity_gain_mg_l)
     assert sample.retained_performance_percent == 91.0
 
 @pytest.mark.parametrize("environment_id", ["control", "extra"])
@@ -53,12 +81,12 @@ def test_requires_exact_approved_environments(environment_id):
 
 @pytest.mark.parametrize(("changes", "message"), [({"inlet_temp_c": 16.6}, "temperatura"), ({"inlet_rh_percent": 31}, "humedad relativa")])
 def test_rejects_mislabeled_environment_conditions(changes, message):
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16", **changes)
+    items = replace_one_channels(measurements(), lambda item: item.environment_id == "ac_16", **changes)
     with pytest.raises(ValueError, match=message):
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_strictly_increasing_timestamps_per_environment():
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 3600, timestamp_s=0)
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 7200, timestamp_s=3600)
     with pytest.raises(ValueError, match="timestamps"):
         evaluate_campaign(items, PROTOCOL)
 
@@ -73,21 +101,21 @@ def test_requires_each_target_flow_in_each_run():
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_four_hour_reference_flow_duration():
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 14400, timestamp_s=14399)
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 14400, timestamp_s=14399, window_end_s=14399)
     with pytest.raises(ValueError, match="duracion"):
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_positive_initial_reference_gain():
     items = measurements()
     first = next(item for item in items if item.environment_id == "ac_16")
-    items = replace_one(items, lambda item: item is first, inspired_humidity_mg_l=first.inlet_humidity_mg_l, humidity_gain_mg_l=0)
+    items = replace_one_channels(items, lambda item: item is first, inspired_temp_c=first.inlet_temp_c, inspired_rh_percent=first.inlet_rh_percent)
     with pytest.raises(ValueError, match="ganancia inicial"):
         evaluate_campaign(items, PROTOCOL)
 
 def test_retention_above_one_hundred_is_valid_and_can_pass():
     items = measurements()
     final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
-    items = replace_one(items, lambda item: item is final, inspired_humidity_mg_l=final.inspired_humidity_mg_l + 1, humidity_gain_mg_l=final.humidity_gain_mg_l + 1)
+    items = replace_one_channels(items, lambda item: item is final, inspired_rh_percent=final.inspired_rh_percent + 1)
     result = evaluate_campaign(items, PROTOCOL)
     run = next(run for run in result.runs if run.environment_id == "ac_16")
     assert run.retained_performance_percent > 100
@@ -98,12 +126,14 @@ def test_negative_retention_is_a_contextual_criterion_failure():
     items = measurements()
     final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
     negative_gain = -1.0
-    items = replace_one(items, lambda item: item is final, inspired_humidity_mg_l=final.inlet_humidity_mg_l + negative_gain, humidity_gain_mg_l=negative_gain)
+    items = replace_one_channels(items, lambda item: item is final, inspired_rh_percent=0)
     result = evaluate_campaign(items, PROTOCOL)
     run = next(run for run in result.runs if run.environment_id == "ac_16")
     assert run.retained_performance_percent < 0
     assert result.passed is False
-    assert "ac_16@14400:retention" in result.failures
+    assert "ac_16:retention" in result.failures
+    assert sum(failure.endswith(":retention") for failure in result.failures) == 1
+    assert all("retention" not in sample.failures for sample in run.sample_results)
 
 
 @pytest.mark.parametrize(("changes", "code"), [({"pressure_drop_pa": 100}, "pressure"), ({"inspired_co2_percent": 1}, "co2")])
@@ -111,16 +141,79 @@ def test_real_criterion_failure_returns_contextual_failed_result(changes, code):
     items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.flow_lpm == 30, **changes)
     result = evaluate_campaign(items, PROTOCOL)
     assert result.passed is False
-    assert any(f"ac_16@0:{code}" == failure for failure in result.failures)
+    assert any(f"ac_16@3600:{code}" == failure for failure in result.failures)
     ac_run = next(run for run in result.runs if run.environment_id == "ac_16")
-    assert f"ac_16@0:{code}" in ac_run.failures
+    assert f"ac_16@3600:{code}" in ac_run.failures
 
 def test_retention_is_calculated_from_reference_measurements():
     items = measurements()
     final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
-    initial = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 0)
+    initial = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 3600)
     new_gain = initial.humidity_gain_mg_l * 0.9
-    items = replace_one(items, lambda item: item is final, inspired_humidity_mg_l=final.inlet_humidity_mg_l + new_gain, humidity_gain_mg_l=new_gain)
+    target_ah = final.inlet_humidity_mg_l + new_gain
+    saturation_ah = absolute_humidity_mg_l(final.inspired_temp_c, 100)
+    target_rh = target_ah / saturation_ah * 100
+    items = replace_one_channels(items, lambda item: item is final, inspired_rh_percent=target_rh)
     result = evaluate_campaign(items, PROTOCOL)
     run = next(run for run in result.runs if run.environment_id == "ac_16")
     assert run.retained_performance_percent == pytest.approx(90)
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"timestamp_s": float("nan")}, "timestamp_s"),
+        ({"flow_lpm": float("nan")}, "flow_lpm"),
+        ({"inlet_humidity_mg_l": float("nan")}, "inlet_humidity_mg_l"),
+        ({"pressure_drop_pa": -1}, "pressure_drop_pa"),
+        ({"droplets_detected": 0}, "droplets_detected"),
+    ],
+)
+def test_campaign_revalidates_direct_measurements(changes, field):
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16", **changes)
+    with pytest.raises(ValueError, match=field):
+        evaluate_campaign(items, PROTOCOL)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"inlet_humidity_mg_l": 99},
+        {"inspired_humidity_mg_l": 99},
+        {"humidity_gain_mg_l": 99},
+    ],
+)
+def test_campaign_rejects_tampered_humidity_cache(changes):
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16", **changes)
+    with pytest.raises(ValueError, match="humedad.*inconsistente"):
+        evaluate_campaign(items, PROTOCOL)
+
+
+@pytest.mark.parametrize(
+    ("predicate", "changes", "message"),
+    [
+        (lambda item: item.timestamp_s == 3600, {"window_start_s": 0.1}, "iniciar en 0"),
+        (lambda item: item.timestamp_s == 7200, {"window_start_s": 3601}, "continuas"),
+        (lambda item: item.timestamp_s == 7200, {"window_start_s": 3599}, "continuas"),
+        (lambda item: item.timestamp_s == 7200, {"source_sample_count": 35999}, "conteo fuente"),
+        (lambda item: item.timestamp_s == 3600, {"timestamp_s": 3601}, "timestamp fuera"),
+        (lambda item: item.timestamp_s == 3600, {"window_end_s": 0}, "inicio < fin"),
+    ],
+)
+def test_campaign_requires_continuous_ten_hz_windows(predicate, changes, message):
+    items = replace_one(
+        measurements(),
+        lambda item: item.environment_id == "ac_16" and predicate(item),
+        **changes,
+    )
+    with pytest.raises(ValueError, match=message):
+        evaluate_campaign(items, PROTOCOL)
+
+
+def test_campaign_runs_follow_protocol_order_not_input_order():
+    items = measurements()
+    reordered = tuple(item for environment in ("cold_6", "ac_16", "ac_22", "control") for item in items if item.environment_id == environment)
+    result = evaluate_campaign(reordered, PROTOCOL)
+    assert tuple(run.environment_id for run in result.runs) == tuple(
+        environment.id for environment in PROTOCOL.environments
+    )
