@@ -1,11 +1,12 @@
 id,qty,function,minimum_spec,calibration_evidence
 FLOW-01,1,flujo bidireccional,-100 a 100 L/min; error <=2%,comparación con patrón
-DP-01,1,presión diferencial,-500 a 500 Pa; error <=1 Pa,cero por corrida
+DP-01,1,presión diferencial,-500 a 500 Pa; error o incertidumbre <=1 Pa,"span en -200, -100, 0, +100 y +200 Pa contra patrón; cero por corrida"
 TRH-IN-01,1,TRH entrada,-20 a 50 C; error <=0.3 C y <=2% HR,sal saturada y termómetro patrón
 TRH-MASK-01,1,TRH inspirada,-20 a 50 C; error <=0.3 C y <=2% HR,sal saturada y termómetro patrón
-CO2-01,1,CO2 inspirado,0 a 5%; respuesta <=1 s,gas cero y patrón certificado
+CO2-01,1,CO2 inspirado,0 a 5%; respuesta <=1 s; resolución <=0.01 punto porcentual; incertidumbre o accuracy <=0.05 puntos entre 0.5 y 1.5%,gas cero y patrón certificado que incluya o acote 1.0%
 MASS-01,1,masa cartucho,0 a 500 g; resolución <=0.01 g,pesas patrón
-PART-01,1,partículas,contador óptico o filtro gravimétrico,blanco por sesión
+PART-01,1,partículas,contador óptico; 0.3–10 µm; caudal y tiempo de muestreo iguales y registrados,blanco por sesión; puertos upstream control y downstream
 LUNG-01,1,simulador,"0.3 a 1.5 L/ciclo; 8 a 30 rpm",verificación volumétrica
-ENV-01,1,recinto,"6 a 22 C; 20 a 80% HR",registro independiente
+ENV-01,1,recinto,6 a 22 C; 20 a 80% HR; referencia independiente calibrada con tolerancia <=0.3 C y <=2% HR,"verificación en 6, 16 y 22 C y HR relevantes"
 EXH-01,1,exhalación,"34 +/-1 C; 95 a 100% HR",TRH de referencia
+HEAD-01,1,cabezal naso-oral y sello,geometría y volumen interno medidos; puertos definidos; interfaz y sello repetibles,prueba de fuga y registro de montaje por corrida
