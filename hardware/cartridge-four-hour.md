@@ -1,0 +1,55 @@
+# Validación trazable de cuatro horas del cartucho HME
+
+> **PENDIENTE DE ENSAYO FÍSICO. SOLO BANCO. NO USAR EN HUMANOS.**
+
+Versión normativa: `cartridge-four-hour-v1`.
+
+## Puerta de elegibilidad
+
+Una variante entra a esta fase solo cuando sus tres unidades (`R1`, `R2` y `R3`) son réplicas físicas independientes y aparecen como aprobadas en artefactos `stage30` y `stage60` finalizados. Ambos artefactos, sus agendas y todos los archivos referenciados deben abrirse y validarse con `verify_finalized_session_artifact`; un valor `passed` copiado a mano no constituye evidencia. El replay debe reconstruir exactamente los resultados y confirmar `session_valid=true` y `passed=true` para las tres réplicas independientes en ambas etapas. Si falta un archivo, no coincide un SHA-256 o el replay falla, la variante no es elegible.
+
+Antes de fabricar o ensayar, congelar en un manifiesto: versión de protocolo, commit Git, IDs de variante/unidad, lote y orientación del medio, geometría, masa seca inicial, agenda, semilla, bloque, instrumentos, calibraciones y controles. Preservar manifiesto y SHA-256.
+
+## Caracterización puntual previa
+
+Cada réplica elegible se caracteriza en `ac_22`, `ac_16` y `cold_6`, usando los flujos y perfiles respiratorios aprobados en el Plan 01. El control ambiental actual se mide durante cada punto; no se sustituye por el setpoint nominal. Aleatorizar el orden dentro de bloques y registrar bloque, secuencia, control, calibración, puesta a cero y prueba de fugas. Una sesión inválida no produce PASS.
+
+En cada ambiente y réplica se aplican, sin promediar fallos, todos estos límites:
+
+- ganancia de humedad ≥ 5 mg/L;
+- temperatura inspirada en `ac_16` ≥ 20 °C y en `cold_6` ≥ 14 °C;
+- caída de presión < 100 Pa a 30 L/min y < 200 Pa a 60 L/min;
+- CO₂ inspirado < 1 %;
+- espacio muerto añadido < 50 mL;
+- cero gotas y cero partículas por encima del control.
+
+## Selección predefinida del peor ambiente
+
+El peor ambiente de una variante se congela **antes** del ensayo largo. Para cada ambiente se toma el menor `humidity_gain_mg_l` observado entre cualquiera de sus tres réplicas a la referencia de 30 L/min. Se elige el ambiente cuyo mínimo sea menor. En empate exacto, el orden conservador y determinista es `cold_6 > ac_16 > ac_22` (el primero gana). Registrar valores fuente, IDs de corrida y SHA-256 en el manifiesto. No se permite escoger o cambiar el ambiente después de ver el ensayo largo.
+
+## Ensayo continuo de 240 minutos
+
+Ensayar cada variante finalista con tres réplicas independientes durante cuatro horas, todas en el mismo peor ambiente predefinido. Ejecutar por bloques aleatorizados con controles intercalados; congelar antes del inicio la agenda y su hash. Documentar calibración, cero y fugas antes y después, condiciones ambientales reales y cualquier desviación. No hay sujetos humanos.
+
+Conservar señales crudas continuas y sus SHA-256: FLOW/DP a 20 Hz, CO₂ a 10 Hz y temperatura/humedad (TRH) a la máxima frecuencia soportada y calibrada por el instrumento. No reducir ni reemplazar los datos crudos con el CSV resumen. Generar resúmenes de línea base/inicio y cada 30 minutos: 0, 30, 60, 90, 120, 150, 180, 210 y 240. Cada resumen referencia las rutas y hashes de sus señales crudas, evidencia y agenda.
+
+Registrar masa antes y después. Puede registrarse cada 30 minutos únicamente si el procedimiento congelado permite hacerlo sin romper el sello ni alterar el circuito. Si exige desmontaje, no realizar pesajes intermedios: justificarlo y conservar solo masa pre/post. Nunca abrir el conjunto para completar una celda.
+
+## Cálculo y decisión por réplica
+
+La retención se calcula como `(ganancia de humedad final / ganancia de humedad inicial) × 100`, es decir, **final / inicial**, usando ventanas de 60 s a 30 L/min centradas en 0 y 240 min. La ganancia inicial debe ser positiva y trazable. Cada réplica debe conservar ≥ 80 %.
+
+Una variante queda `DESCARTADA` si cualquiera de sus tres réplicas:
+
+- retiene menos de 80 %;
+- alcanza o supera el límite de presión o CO₂;
+- presenta gotas o partículas sobre el control;
+- incumple cualquier límite térmico, de humedad o espacio muerto aplicable.
+
+No se usa el promedio para ocultar un fallo. Solo una variante cuyas tres réplicas cumplan todo recibe `APROBADA PARA INTEGRACIÓN`.
+
+Una corrida inválida nunca cuenta como aprobada. Se permite máximo una repetición por causa predeclarada, identificable y corregida (por ejemplo, pérdida de energía o evidencia de calibración inválida); conservar ambos intentos y su causa. Una segunda invalidación por la misma causa, o una causa no predeclarada, deja la variante `DESCARTADA`. No borrar ni seleccionar intentos por conveniencia.
+
+## Integridad y salida
+
+El expediente contiene agenda, manifiesto, commit, versión, archivos crudos, CSV resumen, calibraciones, cero, fugas, controles ambientales, observaciones de gotas/partículas, masas, hashes y decisión reproducible. Los únicos estados de decisión son `DESCARTADA` y `APROBADA PARA INTEGRACIÓN`. La aprobación documental o un render CAD no reemplazan el ensayo físico. Plan 03 permanece bloqueado hasta disponer simultáneamente de cartucho y bypass físicamente aprobados.
