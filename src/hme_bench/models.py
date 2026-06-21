@@ -27,6 +27,9 @@ class Protocol:
     flows_lpm: tuple[float, ...]
     duration_minutes: int
     limits: AcceptanceLimits
+    environment_temp_tolerance_c: float
+    flow_tolerance_lpm: float
+    retention_reference_flow_lpm: float
 
 
 @dataclass(frozen=True)
@@ -45,5 +48,41 @@ class BenchSample:
 
 @dataclass(frozen=True)
 class AcceptanceResult:
+    passed: bool
+    failures: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CampaignMeasurement:
+    timestamp_s: float
+    environment_id: str
+    flow_lpm: float
+    inlet_temp_c: float
+    inlet_rh_percent: float
+    inspired_temp_c: float
+    inspired_rh_percent: float
+    pressure_drop_pa: float
+    inspired_co2_percent: float
+    dead_space_ml: float
+    droplets_detected: bool
+    particles_above_control: bool
+    inlet_humidity_mg_l: float
+    inspired_humidity_mg_l: float
+    humidity_gain_mg_l: float
+
+
+@dataclass(frozen=True)
+class EnvironmentRunResult:
+    environment_id: str
+    duration_seconds: float
+    retained_performance_percent: float
+    sample_results: tuple[AcceptanceResult, ...]
+    passed: bool
+    failures: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CampaignResult:
+    runs: tuple[EnvironmentRunResult, ...]
     passed: bool
     failures: tuple[str, ...]

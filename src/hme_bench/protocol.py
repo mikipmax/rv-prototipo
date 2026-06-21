@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 from hme_bench.models import AcceptanceLimits, EnvironmentPoint, Protocol
@@ -6,6 +7,11 @@ from hme_bench.models import AcceptanceLimits, EnvironmentPoint, Protocol
 
 APPROVED_FLOWS_LPM = (15.0, 30.0, 60.0)
 APPROVED_DURATION_MINUTES = 240
+APPROVED_CAMPAIGN_SETTINGS = {
+    "environment_temp_tolerance_c": 0.5,
+    "flow_tolerance_lpm": 0.5,
+    "retention_reference_flow_lpm": 30.0,
+}
 APPROVED_ENVIRONMENTS = (
     {
         "id": "control",
@@ -49,11 +55,12 @@ APPROVED_TOP_LEVEL_KEYS = {
     "flows_lpm",
     "duration_minutes",
     "limits",
+    *APPROVED_CAMPAIGN_SETTINGS,
 }
 
 
 def _is_real_number(value: object) -> bool:
-    return type(value) in (int, float)
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _validate_approved_mapping(actual: object, expected: dict, path: str) -> None:
@@ -76,6 +83,11 @@ def _validate_approved_mapping(actual: object, expected: dict, path: str) -> Non
 def _validate_approved_protocol(payload: object) -> None:
     if not isinstance(payload, dict) or set(payload) != APPROVED_TOP_LEVEL_KEYS:
         raise ValueError("approved protocol changed at root")
+
+    for field, expected in APPROVED_CAMPAIGN_SETTINGS.items():
+        actual = payload[field]
+        if not _is_real_number(actual) or float(actual) != expected:
+            raise ValueError(f"approved protocol changed at {field}")
 
     duration = payload["duration_minutes"]
     flows = payload["flows_lpm"]
@@ -132,4 +144,7 @@ def load_protocol(path: Path) -> Protocol:
         flows_lpm=tuple(float(flow) for flow in payload["flows_lpm"]),
         duration_minutes=payload["duration_minutes"],
         limits=limits,
+        environment_temp_tolerance_c=float(payload["environment_temp_tolerance_c"]),
+        flow_tolerance_lpm=float(payload["flow_tolerance_lpm"]),
+        retention_reference_flow_lpm=float(payload["retention_reference_flow_lpm"]),
     )

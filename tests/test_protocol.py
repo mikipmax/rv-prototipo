@@ -22,6 +22,9 @@ def test_loads_approved_protocol():
     )
     assert protocol.flows_lpm == (15.0, 30.0, 60.0)
     assert protocol.duration_minutes == 240
+    assert protocol.environment_temp_tolerance_c == 0.5
+    assert protocol.flow_tolerance_lpm == 0.5
+    assert protocol.retention_reference_flow_lpm == 30.0
     assert protocol.limits == AcceptanceLimits(
         humidity_gain_mg_l=5.0,
         max_pressure_pa_at_30_lpm=100.0,
@@ -115,4 +118,25 @@ def test_rejects_non_numeric_or_boolean_flows(tmp_path, flows):
     changed_path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="approved flows and duration changed"):
+        load_protocol(changed_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("environment_temp_tolerance_c", True),
+        ("environment_temp_tolerance_c", float("nan")),
+        ("environment_temp_tolerance_c", 0.6),
+        ("flow_tolerance_lpm", "0.5"),
+        ("flow_tolerance_lpm", float("inf")),
+        ("retention_reference_flow_lpm", 15),
+    ],
+)
+def test_rejects_invalid_or_changed_campaign_settings(tmp_path, field, value):
+    payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
+    payload[field] = value
+    changed_path = tmp_path / "changed_protocol.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"approved protocol changed at {field}"):
         load_protocol(changed_path)

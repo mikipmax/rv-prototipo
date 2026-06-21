@@ -5,7 +5,8 @@ from math import isfinite
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Union
 
-from hme_bench.psychrometrics import absolute_humidity_mg_l
+from hme_bench.models import CampaignMeasurement
+from hme_bench.psychrometrics import absolute_humidity_mg_l, humidity_gain_mg_l
 
 
 SampleValue = Union[float, str]
@@ -113,3 +114,106 @@ def read_samples(path: Path) -> List[Sample]:
             samples.append(sample)
 
     return samples
+
+
+CAMPAIGN_HEADERS = [
+    "timestamp_s",
+    "environment_id",
+    "flow_lpm",
+    "inlet_temp_c",
+    "inlet_rh_percent",
+    "inspired_temp_c",
+    "inspired_rh_percent",
+    "pressure_drop_pa",
+    "inspired_co2_percent",
+    "dead_space_ml",
+    "droplets_detected",
+    "particles_above_control",
+]
+CAMPAIGN_NUMERIC_FIELDS = [
+    field for field in CAMPAIGN_HEADERS
+    if field not in {"environment_id", "droplets_detected", "particles_above_control"}
+]
+
+
+def _boolean_value(raw_value: Optional[str], row_number: int, field: str) -> bool:
+    if type(raw_value) is not str or raw_value.lower() not in {"true", "false"}:
+        raise ValueError(
+            f"fila {row_number}, campo {field}: se requiere true o false"
+        )
+    return raw_value.lower() == "true"
+
+
+def read_campaign_measurements(path: Path) -> tuple[CampaignMeasurement, ...]:
+    """Read a calibrated full-campaign CSV into immutable typed measurements."""
+    measurements = []
+    with path.open("r", encoding="utf-8-sig", newline="") as csv_file:
+        reader = csv.DictReader(csv_file, strict=True)
+        try:
+            fieldnames = reader.fieldnames
+        except csv.Error as error:
+            raise ValueError(
+                f"CSV invalido cerca de la linea {reader.line_num}: {error}"
+            ) from error
+        if fieldnames != CAMPAIGN_HEADERS:
+            raise ValueError(
+                "encabezado CSV invalido: se requieren exactamente "
+                + ",".join(CAMPAIGN_HEADERS)
+            )
+
+        for row_number, row in enumerate(_csv_rows(reader), start=2):
+            if None in row:
+                raise ValueError(f"fila {row_number}: contiene columnas adicionales")
+            environment_id = row["environment_id"]
+            if environment_id is None or not environment_id.strip():
+                raise ValueError(
+                    f"fila {row_number}, campo environment_id: no puede estar vacio"
+                )
+            values = {
+                field: _numeric_value(row[field], row_number, field)
+                for field in CAMPAIGN_NUMERIC_FIELDS
+            }
+            _validate_temperature(values["inlet_temp_c"], row_number, "inlet_temp_c")
+            _validate_temperature(
+                values["inspired_temp_c"], row_number, "inspired_temp_c"
+            )
+            inlet_humidity = _absolute_humidity(
+                values["inlet_temp_c"],
+                values["inlet_rh_percent"],
+                row_number,
+                "inlet_rh_percent",
+            )
+            inspired_humidity = _absolute_humidity(
+                values["inspired_temp_c"],
+                values["inspired_rh_percent"],
+                row_number,
+                "inspired_rh_percent",
+            )
+            measurements.append(
+                CampaignMeasurement(
+                    timestamp_s=values["timestamp_s"],
+                    environment_id=environment_id,
+                    flow_lpm=values["flow_lpm"],
+                    inlet_temp_c=values["inlet_temp_c"],
+                    inlet_rh_percent=values["inlet_rh_percent"],
+                    inspired_temp_c=values["inspired_temp_c"],
+                    inspired_rh_percent=values["inspired_rh_percent"],
+                    pressure_drop_pa=values["pressure_drop_pa"],
+                    inspired_co2_percent=values["inspired_co2_percent"],
+                    dead_space_ml=values["dead_space_ml"],
+                    droplets_detected=_boolean_value(
+                        row["droplets_detected"], row_number, "droplets_detected"
+                    ),
+                    particles_above_control=_boolean_value(
+                        row["particles_above_control"],
+                        row_number,
+                        "particles_above_control",
+                    ),
+                    inlet_humidity_mg_l=inlet_humidity,
+                    inspired_humidity_mg_l=inspired_humidity,
+                    humidity_gain_mg_l=humidity_gain_mg_l(
+                        inlet_humidity, inspired_humidity
+                    ),
+                )
+            )
+    return tuple(measurements)
