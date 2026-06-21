@@ -1,47 +1,256 @@
-"""Evaluación estricta del bypass HME; solo banco."""
+"""Evaluación estricta del bypass HME; exclusivamente para banco."""
+
 from dataclasses import dataclass
 import math
-CONDITIONS=("dry","wet","blocked"); FLOWS=(30,60)
-def num(n,v,pos=False):
-    if isinstance(v,bool) or not isinstance(v,(int,float)): raise TypeError(n)
-    if not math.isfinite(float(v)) or (pos and v<=0) or (not pos and v<0): raise ValueError(n)
-def text(n,v):
-    if not isinstance(v,str) or not v.strip(): raise ValueError(n)
+import re
+from typing import Iterable
+
+
+CONDITIONS = ("dry", "wet", "blocked")
+FLOWS = (30, 60)
+SHA256_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
+
+
+def _number(name: str, value: object, *, positive: bool = False) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(name)
+    if not math.isfinite(float(value)):
+        raise ValueError(name)
+    if positive and value <= 0:
+        raise ValueError(name)
+    if not positive and value < 0:
+        raise ValueError(name)
+
+
+def _required_text(name: str, value: object) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(name)
+
+
+def _optional_text(name: str, value: object) -> None:
+    if not isinstance(value, str):
+        raise TypeError(name)
+
+
+def _sha256(name: str, value: object) -> None:
+    if not isinstance(value, str) or SHA256_RE.fullmatch(value) is None:
+        raise ValueError(name)
+
+
 @dataclass(frozen=True)
 class BypassProtocol:
-    pressure_limits_pa: object; design_margin_pa: object; required_cycles: object; maximum_post_close_leak_lpm: float
-    def validate(self):
-        if dict(self.pressure_limits_pa)!={30:100.0,60:200.0}: raise ValueError("límites alterados")
-        if dict(self.design_margin_pa)!={30:80.0,60:160.0}: raise ValueError("márgenes alterados")
-        if dict(self.required_cycles)!={"dry":100,"wet":20,"blocked":20}: raise ValueError("conteos alterados")
-        if self.maximum_post_close_leak_lpm!=0.5: raise ValueError("fuga alterada")
-BASELINE_PROTOCOL=BypassProtocol({30:100.0,60:200.0},{30:80.0,60:160.0},{"dry":100,"wet":20,"blocked":20},0.5)
+    pressure_limits_pa: object
+    design_margin_pa: object
+    required_cycles: object
+    maximum_post_close_leak_lpm: float
+
+    def validate(self) -> None:
+        if dict(self.pressure_limits_pa) != {30: 100.0, 60: 200.0}:
+            raise ValueError("límites alterados")
+        if dict(self.design_margin_pa) != {30: 80.0, 60: 160.0}:
+            raise ValueError("márgenes alterados")
+        if dict(self.required_cycles) != {"dry": 100, "wet": 20, "blocked": 20}:
+            raise ValueError("conteos alterados")
+        if self.maximum_post_close_leak_lpm != 0.5:
+            raise ValueError("fuga alterada")
+
+
+BASELINE_PROTOCOL = BypassProtocol(
+    {30: 100.0, 60: 200.0},
+    {30: 80.0, 60: 160.0},
+    {"dry": 100, "wet": 20, "blocked": 20},
+    0.5,
+)
+
+
 @dataclass(frozen=True)
 class BypassObservation:
-    configuration_id:str; coupon_lot:str; membrane_lot:str; membrane_material:str; membrane_thickness_mm:float; clamp_id:str; preload_n:float; condition:str; flow_lpm:int; cycle:int; opening_pressure_pa:float; system_pressure_after_open_pa:float; closing_pressure_pa:float; post_close_leak_lpm:float; stuck:bool; droplets:bool; particles:bool; calibration_valid:bool; leak_check_valid:bool; run_valid:bool; raw_sha256:str; evidence_sha256:str
-    def __post_init__(self):
-        for n in ("configuration_id","coupon_lot","membrane_lot","membrane_material","clamp_id","raw_sha256","evidence_sha256"): text(n,getattr(self,n))
-        num("membrane_thickness_mm",self.membrane_thickness_mm,True); num("preload_n",self.preload_n)
-        if self.condition not in CONDITIONS: raise ValueError("condition")
-        if type(self.flow_lpm) is not int or self.flow_lpm not in FLOWS: raise ValueError("flow")
-        if type(self.cycle) is not int or self.cycle<=0: raise ValueError("cycle")
-        for n in ("opening_pressure_pa","system_pressure_after_open_pa","closing_pressure_pa","post_close_leak_lpm"): num(n,getattr(self,n))
-        for n in ("stuck","droplets","particles","calibration_valid","leak_check_valid","run_valid"):
-            if type(getattr(self,n)) is not bool: raise TypeError(n)
+    configuration_id: str
+    coupon_id: str
+    coupon_material: str
+    cad_revision: str
+    membrane_lot: str
+    membrane_material: str
+    membrane_thickness_mm: float
+    clamp_id: str
+    clamp_preload_n: float
+    condition: str
+    flow_lpm: int
+    cycle: int
+    random_seed: int
+    sequence_index: int
+    initial_flow_lpm: float
+    opening_pressure_pa: float
+    system_pressure_after_open_pa: float
+    closing_pressure_pa: float
+    post_close_leak_test_pressure_pa: float
+    post_close_leak_lpm: float
+    stuck: bool
+    droplets: bool
+    particles: bool
+    calibration_valid: bool
+    zero_valid: bool
+    leak_check_valid: bool
+    run_valid: bool
+    raw_sha256: str
+    calibration_sha256: str
+    leak_check_sha256: str
+    wetting_water_mass_g: float
+    wetting_instrument_id: str
+    wetting_instrument_sha256: str
+    wetting_duration_s: float
+    blocked_plug_id: str
+    blocked_verified: bool
+
+    def __post_init__(self) -> None:
+        for name in (
+            "configuration_id",
+            "coupon_id",
+            "coupon_material",
+            "cad_revision",
+            "membrane_lot",
+            "membrane_material",
+            "clamp_id",
+        ):
+            _required_text(name, getattr(self, name))
+        _number("membrane_thickness_mm", self.membrane_thickness_mm, positive=True)
+        _number("clamp_preload_n", self.clamp_preload_n)
+        if self.condition not in CONDITIONS:
+            raise ValueError("condition")
+        if type(self.flow_lpm) is not int or self.flow_lpm not in FLOWS:
+            raise ValueError("flow_lpm")
+        if type(self.cycle) is not int or self.cycle <= 0:
+            raise ValueError("cycle")
+        if type(self.random_seed) is not int:
+            raise TypeError("random_seed")
+        if type(self.sequence_index) is not int or self.sequence_index <= 0:
+            raise ValueError("sequence_index")
+        for name in (
+            "initial_flow_lpm",
+            "opening_pressure_pa",
+            "system_pressure_after_open_pa",
+            "closing_pressure_pa",
+            "post_close_leak_test_pressure_pa",
+            "post_close_leak_lpm",
+        ):
+            _number(name, getattr(self, name))
+        for name in (
+            "stuck",
+            "droplets",
+            "particles",
+            "calibration_valid",
+            "zero_valid",
+            "leak_check_valid",
+            "run_valid",
+            "blocked_verified",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise TypeError(name)
+        for name in ("raw_sha256", "calibration_sha256", "leak_check_sha256"):
+            _sha256(name, getattr(self, name))
+        _number("wetting_water_mass_g", self.wetting_water_mass_g)
+        _number("wetting_duration_s", self.wetting_duration_s)
+        for name in ("wetting_instrument_id", "wetting_instrument_sha256", "blocked_plug_id"):
+            _optional_text(name, getattr(self, name))
+        self._validate_condition_evidence()
+
+    def _validate_condition_evidence(self) -> None:
+        if self.condition == "wet":
+            if self.wetting_water_mass_g <= 0 or self.wetting_duration_s <= 0:
+                raise ValueError("wetting controls")
+            _required_text("wetting_instrument_id", self.wetting_instrument_id)
+            _sha256("wetting_instrument_sha256", self.wetting_instrument_sha256)
+        elif any(
+            (
+                self.wetting_water_mass_g != 0,
+                self.wetting_instrument_id != "",
+                self.wetting_instrument_sha256 != "",
+                self.wetting_duration_s != 0,
+            )
+        ):
+            raise ValueError("wetting controls only valid for wet")
+
+        if self.condition == "blocked":
+            _required_text("blocked_plug_id", self.blocked_plug_id)
+            if not self.blocked_verified:
+                raise ValueError("blocked_verified")
+        elif self.blocked_plug_id != "" or self.blocked_verified:
+            raise ValueError("blocked controls only valid for blocked")
+
+    @property
+    def configuration_identity(self) -> tuple[object, ...]:
+        return (
+            self.configuration_id,
+            self.coupon_id,
+            self.coupon_material,
+            self.cad_revision,
+            self.membrane_lot,
+            self.membrane_material,
+            self.membrane_thickness_mm,
+            self.clamp_id,
+            self.clamp_preload_n,
+            self.random_seed,
+        )
+
+
 @dataclass(frozen=True)
 class BypassResult:
-    passed:bool; observations_evaluated:int; failures:tuple
-def evaluate_configuration(rows,protocol=BASELINE_PROTOCOL):
-    protocol.validate(); failures=[]; seen=set(); expected={(c,f,i) for f in FLOWS for c,n in protocol.required_cycles.items() for i in range(1,n+1)}
-    if len({r.configuration_id for r in rows})>1: failures.append("campaña mezcla configuraciones")
-    for r in rows:
-        k=(r.condition,r.flow_lpm,r.cycle); ctx=f"{r.condition}/{r.flow_lpm}/ciclo {r.cycle}"
-        if k in seen: failures.append(f"{ctx}: duplicado")
-        seen.add(k)
-        if k not in expected: failures.append(f"{ctx}: extra")
-        lim=protocol.pressure_limits_pa[r.flow_lpm]
-        checks=((not 0<=r.opening_pressure_pa<lim,"apertura"),(not 0<=r.system_pressure_after_open_pa<lim,"sistema tras abrir"),(not 0<=r.closing_pressure_pa<r.opening_pressure_pa,"cierre"),(not 0<=r.post_close_leak_lpm<=protocol.maximum_post_close_leak_lpm,"fuga"),(r.stuck,"atasco"),(r.droplets,"gotas"),(r.particles,"partículas"),(not r.calibration_valid,"calibración"),(not r.leak_check_valid,"prueba fugas"),(not r.run_valid,"corrida"))
-        failures += [f"{ctx}: {label}" for bad,label in checks if bad]
-    missing=expected-seen; extras=seen-expected
-    if missing or extras or len(rows)!=len(expected): failures.append(f"cobertura exacta: faltantes {len(missing)}, extras {len(extras)}")
-    return BypassResult(not failures,len(rows),tuple(failures))
+    passed: bool
+    observations_evaluated: int
+    failures: tuple[str, ...]
+
+
+def evaluate_configuration(
+    rows: Iterable[BypassObservation], protocol: BypassProtocol = BASELINE_PROTOCOL
+) -> BypassResult:
+    protocol.validate()
+    observations = list(rows)
+    failures: list[str] = []
+    seen: set[tuple[str, int, int]] = set()
+    expected = {
+        (condition, flow, cycle)
+        for flow in FLOWS
+        for condition, count in protocol.required_cycles.items()
+        for cycle in range(1, count + 1)
+    }
+
+    if len({row.configuration_identity for row in observations}) > 1:
+        failures.append("campaña mezcla configuraciones")
+
+    sequence = [row.sequence_index for row in observations]
+    if len(sequence) != len(set(sequence)):
+        failures.append("índice de secuencia duplicado")
+    if set(sequence) != set(range(1, len(expected) + 1)):
+        failures.append("secuencia exacta requerida: 1..280")
+
+    for row in observations:
+        key = (row.condition, row.flow_lpm, row.cycle)
+        context = f"{row.condition}/{row.flow_lpm}/ciclo {row.cycle}"
+        if key in seen:
+            failures.append(f"{context}: duplicado")
+        seen.add(key)
+        if key not in expected:
+            failures.append(f"{context}: extra")
+        limit = protocol.pressure_limits_pa[row.flow_lpm]
+        checks = (
+            (not 0 <= row.opening_pressure_pa < limit, "apertura"),
+            (not 0 <= row.system_pressure_after_open_pa < limit, "sistema tras abrir"),
+            (not 0 <= row.closing_pressure_pa < row.opening_pressure_pa, "cierre"),
+            (not 19.5 <= row.post_close_leak_test_pressure_pa <= 20.5, "presión prueba fuga"),
+            (not 0 <= row.post_close_leak_lpm <= protocol.maximum_post_close_leak_lpm, "fuga"),
+            (row.initial_flow_lpm != 0, "rampa no inició en cero"),
+            (row.stuck, "atasco"),
+            (row.droplets, "gotas"),
+            (row.particles, "partículas"),
+            (not row.calibration_valid, "calibración"),
+            (not row.zero_valid, "puesta a cero"),
+            (not row.leak_check_valid, "prueba fugas"),
+            (not row.run_valid, "corrida"),
+        )
+        failures.extend(f"{context}: {label}" for failed, label in checks if failed)
+
+    missing = expected - seen
+    extras = seen - expected
+    if missing or extras or len(observations) != len(expected):
+        failures.append(f"cobertura exacta: faltantes {len(missing)}, extras {len(extras)}")
+    return BypassResult(not failures, len(observations), tuple(failures))

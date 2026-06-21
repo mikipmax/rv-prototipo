@@ -14,67 +14,84 @@ from hme_bench.bypass import (
 
 
 def observation(condition: str = "dry", flow_lpm: int = 30, cycle: int = 1, **changes) -> BypassObservation:
+    wet = condition == "wet"
+    blocked = condition == "blocked"
     values = dict(
         configuration_id="cfg-01",
-        coupon_lot="coupon-A",
+        coupon_id="coupon-A",
+        coupon_material="petg-bench",
+        cad_revision="rev-a",
         membrane_lot="mem-A",
         membrane_material="silicone-bench",
         membrane_thickness_mm=0.20,
         clamp_id="clamp-A",
-        preload_n=0.25,
+        clamp_preload_n=0.25,
         condition=condition,
         flow_lpm=flow_lpm,
         cycle=cycle,
+        random_seed=20260621,
+        sequence_index=1,
+        initial_flow_lpm=0.0,
         opening_pressure_pa=79.0 if flow_lpm == 30 else 159.0,
         system_pressure_after_open_pa=75.0 if flow_lpm == 30 else 150.0,
         closing_pressure_pa=10.0,
+        post_close_leak_test_pressure_pa=20.0,
         post_close_leak_lpm=0.5,
         stuck=False,
         droplets=False,
         particles=False,
         calibration_valid=True,
+        zero_valid=True,
         leak_check_valid=True,
         run_valid=True,
         raw_sha256="a" * 64,
-        evidence_sha256="b" * 64,
+        calibration_sha256="b" * 64,
+        leak_check_sha256="c" * 64,
+        wetting_water_mass_g=0.25 if wet else 0.0,
+        wetting_instrument_id="balance-01" if wet else "",
+        wetting_instrument_sha256="d" * 64 if wet else "",
+        wetting_duration_s=60.0 if wet else 0.0,
+        blocked_plug_id="plug-01" if blocked else "",
+        blocked_verified=blocked,
     )
     values.update(changes)
     return BypassObservation(**values)
 
 
 def complete_campaign(**one_change) -> list[BypassObservation]:
-    rows = []
-    counts = {"dry": 100, "wet": 20, "blocked": 20}
+    rows: list[BypassObservation] = []
+    index = 1
     for flow in (30, 60):
-        for condition, count in counts.items():
+        for condition, count in {"dry": 100, "wet": 20, "blocked": 20}.items():
             for cycle in range(1, count + 1):
-                rows.append(observation(condition, flow, cycle))
+                rows.append(observation(condition, flow, cycle, sequence_index=index))
+                index += 1
     if one_change:
         rows[0] = replace(rows[0], **one_change)
     return rows
 
 
-def test_complete_campaign_passes_all_560_cycles() -> None:
+def test_complete_campaign_passes_exactly_280_observations() -> None:
     result = evaluate_configuration(complete_campaign())
     assert result.passed
     assert result.observations_evaluated == 280
     assert result.failures == ()
 
 
-@pytest.mark.parametrize("missing", [0, 100, 120, 140, 279])
-def test_incomplete_campaign_fails(missing: int) -> None:
-    rows = complete_campaign()
-    result = evaluate_configuration(rows[:missing])
+@pytest.mark.parametrize("kept", [0, 100, 120, 140, 279])
+def test_incomplete_campaign_fails(kept: int) -> None:
+    result = evaluate_configuration(complete_campaign()[:kept])
     assert not result.passed
     assert any("cobertura" in failure for failure in result.failures)
 
 
-def test_duplicate_cycle_fails_even_with_560_rows() -> None:
+def test_duplicate_cycle_and_sequence_fail() -> None:
     rows = complete_campaign()
     rows[-1] = rows[-2]
     result = evaluate_configuration(rows)
     assert not result.passed
     assert any("duplicado" in failure for failure in result.failures)
+    assert any("secuencia" in failure for failure in result.failures)
 
 
 @pytest.mark.parametrize(
@@ -83,24 +100,30 @@ def test_duplicate_cycle_fails_even_with_560_rows() -> None:
         ("opening_pressure_pa", 100.0),
         ("system_pressure_after_open_pa", 100.0),
         ("closing_pressure_pa", 79.0),
+        ("post_close_leak_test_pressure_pa", 19.499),
+        ("post_close_leak_test_pressure_pa", 20.501),
         ("post_close_leak_lpm", 0.500001),
         ("stuck", True),
         ("droplets", True),
         ("particles", True),
         ("calibration_valid", False),
+        ("zero_valid", False),
         ("leak_check_valid", False),
         ("run_valid", False),
+        ("initial_flow_lpm", 0.001),
     ],
 )
-def test_any_failed_cycle_rejects_configuration_with_context(field: str, value: object) -> None:
+def test_any_failed_observation_rejects_configuration_with_context(field: str, value: object) -> None:
     result = evaluate_configuration(complete_campaign(**{field: value}))
     assert not result.passed
     assert any("dry/30/ciclo 1" in failure for failure in result.failures)
 
 
-def test_strict_opening_boundary_and_inclusive_leak_boundary() -> None:
+def test_strict_pressure_and_inclusive_leak_boundaries() -> None:
     assert evaluate_configuration(complete_campaign(opening_pressure_pa=99.999)).passed
     assert evaluate_configuration(complete_campaign(post_close_leak_lpm=0.5)).passed
+    assert evaluate_configuration(complete_campaign(post_close_leak_test_pressure_pa=19.5)).passed
+    assert evaluate_configuration(complete_campaign(post_close_leak_test_pressure_pa=20.5)).passed
     assert not evaluate_configuration(complete_campaign(opening_pressure_pa=100.0)).passed
 
 
@@ -116,6 +139,11 @@ def test_strict_opening_boundary_and_inclusive_leak_boundary() -> None:
         ("post_close_leak_lpm", -0.1),
         ("stuck", 1),
         ("configuration_id", ""),
+        ("random_seed", True),
+        ("sequence_index", 1.0),
+        ("raw_sha256", "not-a-hash"),
+        ("calibration_sha256", "A" * 63),
+        ("leak_check_sha256", "g" * 64),
     ],
 )
 def test_observation_rejects_invalid_domains_and_types(field: str, value: object) -> None:
@@ -123,12 +151,70 @@ def test_observation_rejects_invalid_domains_and_types(field: str, value: object
         observation(**{field: value})
 
 
-def test_campaign_cannot_mix_configurations() -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"coupon_id": "other"},
+        {"coupon_material": "other"},
+        {"cad_revision": "other"},
+        {"membrane_lot": "other"},
+        {"membrane_material": "other"},
+        {"membrane_thickness_mm": 0.3},
+        {"clamp_id": "other"},
+        {"clamp_preload_n": 0.4},
+        {"random_seed": 7},
+    ],
+)
+def test_campaign_cannot_mix_any_configuration_identity(change: dict[str, object]) -> None:
     rows = complete_campaign()
-    rows[0] = replace(rows[0], configuration_id="other")
+    rows[0] = replace(rows[0], **change)
     result = evaluate_configuration(rows)
     assert not result.passed
-    assert any("configuraci" in failure for failure in result.failures)
+    assert any("mezcla configuraciones" in failure for failure in result.failures)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"wetting_water_mass_g": 0.1},
+        {"wetting_instrument_id": "balance-01"},
+        {"wetting_instrument_sha256": "d" * 64},
+        {"wetting_duration_s": 10.0},
+        {"blocked_plug_id": "plug-01"},
+        {"blocked_verified": True},
+    ],
+)
+def test_dry_observation_rejects_wet_or_blocked_controls(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        observation(**change)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"wetting_water_mass_g": 0.0},
+        {"wetting_instrument_id": ""},
+        {"wetting_instrument_sha256": ""},
+        {"wetting_duration_s": 0.0},
+    ],
+)
+def test_wet_observation_requires_complete_wetting_evidence(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        observation("wet", **change)
+
+
+@pytest.mark.parametrize("change", [{"blocked_plug_id": ""}, {"blocked_verified": False}])
+def test_blocked_observation_requires_verified_plug(change: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        observation("blocked", **change)
+
+
+def test_sequence_must_be_unique_exact_range_one_to_280() -> None:
+    rows = complete_campaign()
+    rows[0] = replace(rows[0], sequence_index=281)
+    result = evaluate_configuration(rows)
+    assert not result.passed
+    assert any("secuencia exacta" in failure for failure in result.failures)
 
 
 def test_baseline_protocol_is_valid_but_mutated_limits_are_rejected() -> None:
@@ -150,4 +236,3 @@ def test_empty_campaign_fails_without_exception() -> None:
     result = evaluate_configuration([])
     assert not result.passed
     assert result.observations_evaluated == 0
-
