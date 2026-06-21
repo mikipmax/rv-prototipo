@@ -8,8 +8,9 @@ corner_radius = 3;                // radio de abertura libre
 wall = 1.5;
 lip_width = 1.2;
 mesh_thickness_mm = 0.25;
-axial_clearance_mm = 0.4;
-retainer_clearance_mm = 0.25;
+stack_compression_mm = 0.15;
+retainer_interference_mm = 0.10;  // por lado en sección de enganche
+lead_in_clearance_mm = 0.20;      // por lado en punta de inserción
 retainer_engagement_mm = 1.2;
 fixed_lip_thickness_mm = 0.8;
 retainer_lip_thickness_mm = 0.8;
@@ -30,11 +31,14 @@ chamber_radius = corner_radius + lip_width;
 outer_width = chamber_width + 2 * wall;
 outer_height = chamber_height + 2 * wall;
 outer_radius = chamber_radius + wall;
-stack_gap = medium_thickness_mm + 2 * mesh_thickness_mm + axial_clearance_mm;
+stack_gap = medium_thickness_mm + 2 * mesh_thickness_mm - stack_compression_mm;
 body_depth = fixed_lip_thickness_mm + stack_gap + retainer_engagement_mm;
-retainer_plug_width = chamber_width - 2 * retainer_clearance_mm;
-retainer_plug_height = chamber_height - 2 * retainer_clearance_mm;
-retainer_plug_radius = chamber_radius - retainer_clearance_mm;
+plug_tip_width = chamber_width - 2 * lead_in_clearance_mm;
+plug_tip_height = chamber_height - 2 * lead_in_clearance_mm;
+plug_tip_radius = chamber_radius - lead_in_clearance_mm;
+plug_max_width = chamber_width + 2 * retainer_interference_mm;
+plug_max_height = chamber_height + 2 * retainer_interference_mm;
+plug_max_radius = chamber_radius + retainer_interference_mm;
 retainer_flange_width = chamber_width + 2 * retainer_flange_width_mm;
 retainer_flange_height = chamber_height + 2 * retainer_flange_width_mm;
 retainer_flange_radius = chamber_radius + retainer_flange_width_mm;
@@ -51,11 +55,15 @@ assert(wall >= 1.2, "wall debe ser >= 1.2 mm");
 assert(lip_width >= 0.6, "lip_width debe ser >= 0.6 mm");
 assert(fixed_lip_thickness_mm >= 0.6, "labio fijo debe ser >= 0.6 mm");
 assert(retainer_lip_thickness_mm >= 0.8, "retenedor debe ser >= 0.8 mm");
-assert(retainer_clearance_mm >= 0.15 && retainer_clearance_mm <= 0.40,
-       "retainer_clearance_mm fuera de 0.15..0.40 mm");
-assert(lip_width - retainer_clearance_mm >= 0.8,
+assert(retainer_interference_mm >= 0.05 && retainer_interference_mm <= 0.20,
+       "retainer_interference_mm fuera de 0.05..0.20 mm por lado");
+assert(lead_in_clearance_mm >= 0 && lead_in_clearance_mm <= 0.40,
+       "lead_in_clearance_mm fuera de rango");
+assert(lip_width + retainer_interference_mm >= 0.8,
        "espesor radial del retenedor debe ser >= 0.8 mm");
-assert(axial_clearance_mm >= 0, "axial_clearance_mm no puede ser negativo");
+assert(stack_compression_mm >= 0 &&
+       stack_compression_mm <= min(0.30, 2 * mesh_thickness_mm),
+       "stack_compression_mm excede allowance axial");
 assert(retainer_engagement_mm >= 0.8, "retainer_engagement_mm insuficiente");
 assert(corner_radius > 0 && 2 * corner_radius < opening_height,
        "corner_radius inválido para abertura");
@@ -69,7 +77,12 @@ assert(retainer_flange_width < outer_width && retainer_flange_height < outer_hei
 echo(effective_open_area_cm2=effective_open_area_cm2,
      opening_width=opening_width, opening_height=opening_height,
      chamber_width=chamber_width, chamber_height=chamber_height,
-     stack_gap=stack_gap, cut_width=cut_width, cut_height=cut_height,
+     plug_tip_width=plug_tip_width, plug_tip_height=plug_tip_height,
+     plug_max_width=plug_max_width, plug_max_height=plug_max_height,
+     retainer_interference_mm=retainer_interference_mm,
+     lead_in_clearance_mm=lead_in_clearance_mm,
+     stack_gap=stack_gap, stack_compression_mm=stack_compression_mm,
+     cut_width=cut_width, cut_height=cut_height,
      body_bbox_x=outer_width, body_bbox_y=outer_height, body_bbox_z=body_depth,
      retainer_bbox_x=retainer_flange_width,
      retainer_bbox_y=retainer_flange_height,
@@ -117,16 +130,15 @@ module retainer() {
         union() {
             // Entrada cónica facilita inserción y protege malla.
             hull() {
-                rounded_slice(retainer_plug_width - 2 * lead_in_mm,
-                              retainer_plug_height - 2 * lead_in_mm,
-                              0, max(0.3, retainer_plug_radius - lead_in_mm));
-                rounded_slice(retainer_plug_width, retainer_plug_height,
-                              lead_in_mm, retainer_plug_radius);
+                rounded_slice(plug_tip_width, plug_tip_height,
+                              0, plug_tip_radius);
+                rounded_slice(plug_max_width, plug_max_height,
+                              lead_in_mm, plug_max_radius);
             }
             translate([0, 0, lead_in_mm])
-                rounded_prism(retainer_plug_width, retainer_plug_height,
+                rounded_prism(plug_max_width, plug_max_height,
                               retainer_engagement_mm - lead_in_mm + epsilon,
-                              retainer_plug_radius);
+                              plug_max_radius);
             // Flange exterior continuo: agarre para extracción reversible.
             translate([0, 0, retainer_engagement_mm])
                 rounded_prism(retainer_flange_width, retainer_flange_height,

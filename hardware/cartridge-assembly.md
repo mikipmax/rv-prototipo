@@ -1,52 +1,52 @@
 # Ensamblaje del cartucho HME bipieza
 
-> Prototipo de investigación para **solo banco**. **No usar en humanos**. No se afirma biocompatibilidad, esterilidad, seguridad clínica ni aptitud como dispositivo médico.
+> Investigación para **solo banco**. **No usar en humanos**. Sin afirmaciones de biocompatibilidad, esterilidad, seguridad clínica o eficacia médica.
 
-## Trazabilidad y tolerancia antes del montaje
+## Trazabilidad y cupón de ajuste
 
-Registrar variante, lote y réplica del cuerpo, retenedor, medio y mallas. Imprimir primero un **cupón de tolerancia** con el mismo material, orientación y parámetros. Verificar en el cupón que el ajuste friction-snap sea reversible antes de producir el marco; ajustar retainer_clearance_mm dentro de 0,15–0,40 mm según la medición, nunca por suposición.
+Registrar variante, lote, réplica, impresora, material, orientación y proceso. Fabricar un **cupón de tolerancia** por cada lote/proceso con tres interferencias por lado: **0,05 / 0,10 / 0,15 mm**. Este diseño usa **ajuste por interferencia reversible**, no un snap certificado.
 
-Medir área abierta real, espesor, deadspace y masa. Medir también el stack real: espesor del medio más ambas mallas. Elegir axial_clearance_mm para que el espacio entre caras de retención sea:
+Ensayar cada cupón con dinamómetro: fuerza de **inserción ≤ 30 N**, fuerza de retención/remoción de **5–20 N**, durante **20 ciclos**. Aceptar solo si permanece sin grietas, sin debris, sin aflojamiento y sin deformación que invada el flujo. Elegir y registrar retainer_interference_mm según el cupón aceptado. Si cualquier fuerza queda fuera del rango, no usar: ajustar parámetro y reimprimir.
 
-    medium_thickness_mm + 2 × mesh_thickness_mm + axial_clearance_mm
+## Stack y compresión controlada
 
-Registrar holgura axial y **compresión objetivo**. La compresión no controlada está prohibida.
+Medir el stack real: medio más dos mallas. La distancia fija entre el labio y la cara interior del retenedor es:
 
-## Dimensiones de corte
+    medium_thickness_mm + 2 × mesh_thickness_mm − stack_compression_mm
 
-Obtener chamber_width, chamber_height, cut_width y cut_height desde el ECHO de OpenSCAD para cada variante. Cortar medio y ambas mallas a cut_width × cut_height; el CAD calcula cada dimensión de corte como dimensión de cámara menos cut_tolerance_mm (0,4 mm total por defecto). Confirmar dimensiones reales con calibre. No reducir la abertura terminal: frontal_area_cm2 representa área libre después de labios.
+Valor inicial de **compresión objetivo: 0,15 mm**, siempre medido y registrado. Confirmar espesor real antes del montaje. La compresión no controlada queda prohibida; si el stack no coincide, regenerar CAD o seleccionar otro espesor, nunca forzar.
 
-## Secuencia y orientación obligatorias
+## Dimensiones de corte y área libre
 
-Desde la cara interior hacia la cara exterior:
+Leer chamber_width, chamber_height, cut_width y cut_height desde ECHO de OpenSCAD. Cortar medio y mallas a cut_width × cut_height; cada corte descuenta cut_tolerance_mm (0,4 mm total por defecto) de la cámara. Confirmar con calibre área abierta real, espesor, deadspace y masa. frontal_area_cm2 es área terminal libre después de labios.
 
-1. **Labio fijo del cuerpo**: orientar su abertura redondeada hacia el flujo inspirado.
-2. **Malla interior antidesprendimiento**: apoyar plana contra el labio fijo, sin pliegues ni fibras sobre el sello.
-3. **Medio HME**, sin sales, sin nanopartículas, sin perfumes, sin aceites y sin fármacos. Insertar plano, sin compresión no controlada.
-4. **Malla exterior hidrófoba permeable**: orientar la cara hidrófoba hacia el exterior y mantener libre toda la apertura.
-5. **Retenedor desmontable**: introducir desde la cara exterior, recto y por presión uniforme hasta el tope. El flange queda accesible para extracción.
+## Secuencia y orientación
 
-Para desmontar, sujetar el flange por lados opuestos y extraer axialmente con movimiento uniforme. No hacer palanca contra la malla, no perforar el medio y no usar herramientas dentro del paso de aire.
+Desde interior hacia exterior:
+
+1. **Labio fijo del cuerpo**, abertura redondeada hacia flujo inspirado.
+2. **Malla interior antidesprendimiento**, plana y sin fibras sobre cierre.
+3. **Medio HME**, sin sales, sin nanopartículas, sin perfumes, sin aceites y sin fármacos; plano.
+4. **Malla exterior hidrófoba permeable**, cara hidrófoba al exterior.
+5. **Retenedor desmontable**, punta con lead-in primero desde exterior; insertar recto y uniforme hasta que flange haga tope.
+
+El lead-in comienza menor que cámara; sección de enganche supera cámara por interferencia registrada. Flange limita posición axial y permite extracción. Para retirar, sujetar flange por lados opuestos y tirar axialmente; no hacer palanca contra malla ni introducir herramientas en flujo.
 
 ## Acondicionado y masa
 
-Acondicionar seco durante 24 h en recipiente cerrado, con desecante físicamente separado del cartucho. Después registrar **masa inicial con resolución de 0,01 g** antes de cada ensayo.
+Acondicionar seco durante 24 h en recipiente cerrado con desecante separado. Registrar **masa inicial con resolución de 0,01 g** antes de cada ensayo.
 
-## Impresión para banco
+## Impresión de banco
 
-- Material recomendado inicial: **PETG** u otro material documentado, siempre solo banco.
-- Boquilla de 0,4 mm; altura de capa ≤ 0,2 mm; al menos **4 perímetros**.
-- Imprimir cuerpo con labio fijo sobre la cama y retenedor con flange sobre la cama, salvo que el cupón demuestre otra orientación más precisa.
-- Mantener soportes fuera del flujo. No permitir soportes ni adhesivo expuesto dentro de abertura o cámara.
-- Imprimir y medir cupón de tolerancia por lote/material. Registrar contracción, clearance efectivo y fuerza cualitativa de inserción/extracción.
-- Desbarbar solo superficies externas y lead-in. No agrandar la apertura a mano. Limpiar con método compatible documentado.
+- **PETG** u otro material documentado, siempre solo banco.
+- Boquilla de 0,4 mm; altura de capa ≤ 0,2 mm; mínimo **4 perímetros**.
+- Cuerpo con labio fijo sobre cama; retenedor con flange sobre cama, salvo evidencia del cupón.
+- Soportes fuera del flujo; ningún adhesivo o soporte expuesto en abertura/cámara.
+- Registrar contracción y fuerzas del cupón por lote/proceso.
+- Desbarbar solo exterior y lead-in. No agrandar apertura a mano. Limpieza compatible documentada.
 
 ## Inspección y rechazo
 
-Inspeccionar rebabas, grietas, fuga periférica, mesh capture y flange de extracción. Confirmar captura uniforme, apertura libre y retirada reversible sin daño.
+Inspeccionar rebabas, grietas, fuga, captura de malla y flange. Rechazar por retenedor suelto, retenedor atascado, fibra atrapada, pliegue, grieta, fuga, gota, partícula, debris o desprendimiento. Rechazar si compresión difiere de objetivo o si necesita adhesivo.
 
-Rechazar si existe **retenedor suelto**, **retenedor atascado**, **fibra atrapada**, malla plegada, fuga, grieta, gota, partícula o desprendimiento. Rechazar también si la compresión medida difiere de la compresión objetivo o si el ajuste necesita adhesivo.
-
-## Límite de uso
-
-Uso exclusivo en banco instrumentado y sin sujetos. No realizar pruebas de respiración humana, ajuste facial ni exposición clínica. Materiales y geometría solo permiten comparar variantes; no demuestran seguridad ni desempeño médico.
+Uso exclusivo en banco instrumentado y sin sujetos. No realizar respiración humana, ajuste facial ni exposición clínica.
