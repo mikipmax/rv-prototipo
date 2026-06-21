@@ -1,0 +1,1 @@
+configuration_id,coupon_lot,coupon_material,cad_revision,membrane_lot,membrane_material,membrane_thickness_mm,clamp_id,preload_n,condition,flow_lpm,cycle,opening_pressure_pa,system_pressure_after_open_pa,closing_pressure_pa,post_close_leak_lpm,stuck,droplets,particles,calibration_valid,zero_valid,leak_check_valid,run_valid,raw_sha256,evidence_sha256,passed,failures
