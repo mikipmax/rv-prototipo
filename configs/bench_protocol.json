@@ -45,5 +45,8 @@
   },
   "environment_temp_tolerance_c": 0.5,
   "flow_tolerance_lpm": 0.5,
-  "retention_reference_flow_lpm": 30
+  "retention_reference_flow_lpm": 30,
+  "max_aggregation_window_seconds": 3600,
+  "retention_reference_window_seconds": 60,
+  "max_source_gap_seconds": 0.2
 }

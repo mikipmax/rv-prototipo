@@ -18,7 +18,7 @@ NUMERIC_FIELDS = (
     "timestamp_s", "window_start_s", "window_end_s", "flow_lpm",
     "inlet_temp_c", "inlet_rh_percent", "inspired_temp_c",
     "inspired_rh_percent", "pressure_drop_pa", "inspired_co2_percent",
-    "dead_space_ml", "inlet_humidity_mg_l", "inspired_humidity_mg_l",
+    "dead_space_ml", "max_source_gap_s", "inlet_humidity_mg_l", "inspired_humidity_mg_l",
     "humidity_gain_mg_l",
 )
 DOMAINS = {
@@ -29,6 +29,7 @@ DOMAINS = {
     "pressure_drop_pa": (0.0, 500.0),
     "inspired_co2_percent": (0.0, 5.0),
     "dead_space_ml": (0.0, 500.0),
+    "max_source_gap_s": (0.0, float("inf")),
 }
 TIME_TOLERANCE_S = 1e-6
 SOURCE_RATE_HZ = 10.0
@@ -116,13 +117,22 @@ def _validate_environment(measurement, environment, protocol) -> None:
         raise ValueError(f"{context}: humedad relativa de entrada no corresponde al ambiente")
 
 
-def _validate_windows(environment_id, run_measurements, required_duration):
+def _validate_windows(environment_id, run_measurements, required_duration, protocol):
     previous_end = None
     previous_timestamp = None
     for index, measurement in enumerate(run_measurements):
         context = _context(measurement)
         if measurement.window_start_s >= measurement.window_end_s:
             raise ValueError(f"{context}: ventana debe cumplir inicio < fin")
+        window_duration = measurement.window_end_s - measurement.window_start_s
+        if window_duration > protocol.max_aggregation_window_seconds + TIME_TOLERANCE_S:
+            raise ValueError(
+                f"{context}: ventana supera {protocol.max_aggregation_window_seconds:g} s"
+            )
+        if measurement.max_source_gap_s > protocol.max_source_gap_seconds:
+            raise ValueError(
+                f"{context}: hueco fuente supera {protocol.max_source_gap_seconds:g} s"
+            )
         if not measurement.window_start_s <= measurement.timestamp_s <= measurement.window_end_s:
             raise ValueError(f"{context}: timestamp fuera de ventana")
         if index == 0 and not math.isclose(measurement.window_start_s, 0.0, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S):
@@ -165,7 +175,9 @@ def evaluate_campaign(
 
     for environment_id in approved_ids:
         run_measurements = grouped[environment_id]
-        duration_seconds = _validate_windows(environment_id, run_measurements, required_duration)
+        duration_seconds = _validate_windows(
+            environment_id, run_measurements, required_duration, protocol
+        )
         snapped = []
         for measurement in run_measurements:
             _validate_environment(measurement, environments[environment_id], protocol)
@@ -178,6 +190,13 @@ def evaluate_campaign(
         if snapped[0][1] != reference_flow or snapped[-1][1] != reference_flow:
             raise ValueError(
                 f"{environment_id}: flujo de referencia debe estar en primera y ultima ventana"
+            )
+        reference_window = protocol.retention_reference_window_seconds
+        first_duration = snapped[0][0].window_end_s - snapped[0][0].window_start_s
+        last_duration = snapped[-1][0].window_end_s - snapped[-1][0].window_start_s
+        if not math.isclose(first_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S) or not math.isclose(last_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S):
+            raise ValueError(
+                f"{environment_id}: ventanas de referencia deben durar {reference_window:g} s"
             )
         _, _, initial_gain = _computed_humidity(snapped[0][0])
         _, _, final_gain = _computed_humidity(snapped[-1][0])

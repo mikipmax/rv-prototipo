@@ -30,6 +30,9 @@ class Protocol:
     environment_temp_tolerance_c: float = 0.5
     flow_tolerance_lpm: float = 0.5
     retention_reference_flow_lpm: float = 30.0
+    max_aggregation_window_seconds: float = 3600.0
+    retention_reference_window_seconds: float = 60.0
+    max_source_gap_seconds: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,7 @@ class CampaignMeasurement:
     window_start_s: float
     window_end_s: float
     source_sample_count: int
+    max_source_gap_s: float
     environment_id: str
     flow_lpm: float
     inlet_temp_c: float

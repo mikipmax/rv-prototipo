@@ -25,6 +25,9 @@ def test_loads_approved_protocol():
     assert protocol.environment_temp_tolerance_c == 0.5
     assert protocol.flow_tolerance_lpm == 0.5
     assert protocol.retention_reference_flow_lpm == 30.0
+    assert protocol.max_aggregation_window_seconds == 3600.0
+    assert protocol.retention_reference_window_seconds == 60.0
+    assert protocol.max_source_gap_seconds == 0.2
     assert protocol.limits == AcceptanceLimits(
         humidity_gain_mg_l=5.0,
         max_pressure_pa_at_30_lpm=100.0,
@@ -130,6 +133,9 @@ def test_rejects_non_numeric_or_boolean_flows(tmp_path, flows):
         ("flow_tolerance_lpm", "0.5"),
         ("flow_tolerance_lpm", float("inf")),
         ("retention_reference_flow_lpm", 15),
+        ("max_aggregation_window_seconds", 3601),
+        ("retention_reference_window_seconds", 61),
+        ("max_source_gap_seconds", 0.3),
     ],
 )
 def test_rejects_invalid_or_changed_campaign_settings(tmp_path, field, value):
@@ -157,6 +163,9 @@ def test_protocol_constructor_remains_backward_compatible():
         assert protocol.environment_temp_tolerance_c == 0.5
         assert protocol.flow_tolerance_lpm == 0.5
         assert protocol.retention_reference_flow_lpm == 30.0
+        assert protocol.max_aggregation_window_seconds == 3600.0
+        assert protocol.retention_reference_window_seconds == 60.0
+        assert protocol.max_source_gap_seconds == 0.2
 
 
 @pytest.mark.parametrize(
@@ -167,6 +176,9 @@ def test_protocol_constructor_remains_backward_compatible():
         lambda p: replace(p, environment_temp_tolerance_c=0.6),
         lambda p: replace(p, flow_tolerance_lpm=0.6),
         lambda p: replace(p, retention_reference_flow_lpm=15.0),
+        lambda p: replace(p, max_aggregation_window_seconds=3601.0),
+        lambda p: replace(p, retention_reference_window_seconds=61.0),
+        lambda p: replace(p, max_source_gap_seconds=0.3),
         lambda p: replace(p, environments=(replace(p.environments[0], temp_c=21.0),) + p.environments[1:]),
         lambda p: replace(p, limits=replace(p.limits, max_co2_percent=5.0)),
     ],

@@ -56,7 +56,7 @@ def test_complete_calibrated_campaign_passes_end_to_end():
     assert tuple(run.environment_id for run in result.runs) == ("control", "ac_22", "ac_16", "cold_6")
     assert all(run.duration_seconds == 14400 for run in result.runs)
     assert all(run.retained_performance_percent == pytest.approx(100) for run in result.runs)
-    assert all(len(run.sample_results) == 4 for run in result.runs)
+    assert all(len(run.sample_results) == 6 for run in result.runs)
 
 def test_adapter_maps_measurement_and_calculated_values():
     measurement = measurements()[0]
@@ -86,7 +86,7 @@ def test_rejects_mislabeled_environment_conditions(changes, message):
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_strictly_increasing_timestamps_per_environment():
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 7200, timestamp_s=3600)
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 3660, timestamp_s=60)
     with pytest.raises(ValueError, match="timestamps"):
         evaluate_campaign(items, PROTOCOL)
 
@@ -96,12 +96,16 @@ def test_rejects_flow_outside_snap_tolerance():
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_each_target_flow_in_each_run():
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.flow_lpm == 15, flow_lpm=30)
+    items = tuple(replace(item, flow_lpm=30) if item.environment_id == "ac_16" and item.flow_lpm == 15 else item for item in measurements())
     with pytest.raises(ValueError, match="cobertura.*15"):
         evaluate_campaign(items, PROTOCOL)
 
 def test_requires_four_hour_reference_flow_duration():
-    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.timestamp_s == 14400, timestamp_s=14399, window_end_s=14399)
+    items = tuple(
+        replace(item, window_end_s=14337, timestamp_s=14337) if item.environment_id == "ac_16" and item.timestamp_s == 14340
+        else replace(item, window_start_s=14337, window_end_s=14397, timestamp_s=14397) if item.environment_id == "ac_16" and item.timestamp_s == 14400
+        else item for item in measurements()
+    )
     with pytest.raises(ValueError, match="duracion"):
         evaluate_campaign(items, PROTOCOL)
 
@@ -141,14 +145,14 @@ def test_real_criterion_failure_returns_contextual_failed_result(changes, code):
     items = replace_one(measurements(), lambda item: item.environment_id == "ac_16" and item.flow_lpm == 30, **changes)
     result = evaluate_campaign(items, PROTOCOL)
     assert result.passed is False
-    assert any(f"ac_16@3600:{code}" == failure for failure in result.failures)
+    assert any(f"ac_16@60:{code}" == failure for failure in result.failures)
     ac_run = next(run for run in result.runs if run.environment_id == "ac_16")
-    assert f"ac_16@3600:{code}" in ac_run.failures
+    assert f"ac_16@60:{code}" in ac_run.failures
 
 def test_retention_is_calculated_from_reference_measurements():
     items = measurements()
     final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
-    initial = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 3600)
+    initial = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 60)
     new_gain = initial.humidity_gain_mg_l * 0.9
     target_ah = final.inlet_humidity_mg_l + new_gain
     saturation_ah = absolute_humidity_mg_l(final.inspired_temp_c, 100)
@@ -192,12 +196,12 @@ def test_campaign_rejects_tampered_humidity_cache(changes):
 @pytest.mark.parametrize(
     ("predicate", "changes", "message"),
     [
-        (lambda item: item.timestamp_s == 3600, {"window_start_s": 0.1}, "iniciar en 0"),
-        (lambda item: item.timestamp_s == 7200, {"window_start_s": 3601}, "continuas"),
-        (lambda item: item.timestamp_s == 7200, {"window_start_s": 3599}, "continuas"),
-        (lambda item: item.timestamp_s == 7200, {"source_sample_count": 35999}, "conteo fuente"),
-        (lambda item: item.timestamp_s == 3600, {"timestamp_s": 3601}, "timestamp fuera"),
-        (lambda item: item.timestamp_s == 3600, {"window_end_s": 0}, "inicio < fin"),
+        (lambda item: item.timestamp_s == 60, {"window_start_s": 0.1}, "iniciar en 0"),
+        (lambda item: item.timestamp_s == 3660, {"window_start_s": 61}, "continuas"),
+        (lambda item: item.timestamp_s == 60, {"window_end_s": 61, "source_sample_count": 610}, "continuas"),
+        (lambda item: item.timestamp_s == 3660, {"source_sample_count": 599}, "conteo fuente"),
+        (lambda item: item.timestamp_s == 60, {"timestamp_s": 61}, "timestamp fuera"),
+        (lambda item: item.timestamp_s == 60, {"window_end_s": 0}, "inicio < fin"),
     ],
 )
 def test_campaign_requires_continuous_ten_hz_windows(predicate, changes, message):
@@ -221,7 +225,7 @@ def test_campaign_runs_follow_protocol_order_not_input_order():
 
 def test_retention_reference_must_anchor_first_and_last_windows():
     items = measurements()
-    pattern = {3600: 30, 7200: 30, 10800: 15, 14400: 60}
+    pattern = {60: 30, 3660: 30, 7260: 15, 10860: 60, 14340: 15, 14400: 60}
     changed = tuple(
         replace(item, flow_lpm=pattern[item.timestamp_s])
         if item.environment_id == "ac_16" else item
@@ -236,3 +240,41 @@ def test_campaign_rejects_directly_mutated_protocol():
     mutated = replace(PROTOCOL, limits=mutated_limits)
     with pytest.raises(ValueError, match="approved protocol changed"):
         evaluate_campaign(measurements(), mutated)
+
+
+def test_rejects_aggregation_window_over_one_hour():
+    items = replace_one(
+        measurements(),
+        lambda item: item.environment_id == "ac_16" and item.timestamp_s == 3660,
+        window_end_s=3661,
+    )
+    with pytest.raises(ValueError, match="3600"):
+        evaluate_campaign(items, PROTOCOL)
+
+
+@pytest.mark.parametrize("edge", ["first", "last"])
+def test_retention_reference_windows_must_be_exactly_sixty_seconds(edge):
+    items = measurements()
+    if edge == "first":
+        items = tuple(
+            replace(item, window_end_s=59, timestamp_s=59) if item.environment_id == "ac_16" and item.timestamp_s == 60
+            else replace(item, window_start_s=59) if item.environment_id == "ac_16" and item.timestamp_s == 3660
+            else item for item in items
+        )
+    else:
+        items = tuple(
+            replace(item, window_end_s=14339, timestamp_s=14339) if item.environment_id == "ac_16" and item.timestamp_s == 14340
+            else replace(item, window_start_s=14339, source_sample_count=610) if item.environment_id == "ac_16" and item.timestamp_s == 14400
+            else item for item in items
+        )
+    with pytest.raises(ValueError, match="60"):
+        evaluate_campaign(items, PROTOCOL)
+
+
+@pytest.mark.parametrize("gap", [0.2001, -0.1, float("nan")])
+def test_campaign_rejects_invalid_or_excessive_source_gap(gap):
+    items = replace_one(
+        measurements(), lambda item: item.environment_id == "ac_16", max_source_gap_s=gap
+    )
+    with pytest.raises(ValueError, match="max_source_gap_s|hueco fuente"):
+        evaluate_campaign(items, PROTOCOL)

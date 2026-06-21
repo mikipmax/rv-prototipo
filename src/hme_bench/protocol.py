@@ -11,6 +11,9 @@ APPROVED_CAMPAIGN_SETTINGS = {
     "environment_temp_tolerance_c": 0.5,
     "flow_tolerance_lpm": 0.5,
     "retention_reference_flow_lpm": 30.0,
+    "max_aggregation_window_seconds": 3600.0,
+    "retention_reference_window_seconds": 60.0,
+    "max_source_gap_seconds": 0.2,
 }
 APPROVED_ENVIRONMENTS = (
     {
@@ -152,6 +155,9 @@ def validate_approved_protocol(protocol: Protocol) -> None:
         "environment_temp_tolerance_c": protocol.environment_temp_tolerance_c,
         "flow_tolerance_lpm": protocol.flow_tolerance_lpm,
         "retention_reference_flow_lpm": protocol.retention_reference_flow_lpm,
+        "max_aggregation_window_seconds": protocol.max_aggregation_window_seconds,
+        "retention_reference_window_seconds": protocol.retention_reference_window_seconds,
+        "max_source_gap_seconds": protocol.max_source_gap_seconds,
     }
     try:
         _validate_approved_protocol(payload)
@@ -189,6 +195,9 @@ def load_protocol(path: Path) -> Protocol:
         environment_temp_tolerance_c=float(payload["environment_temp_tolerance_c"]),
         flow_tolerance_lpm=float(payload["flow_tolerance_lpm"]),
         retention_reference_flow_lpm=float(payload["retention_reference_flow_lpm"]),
+        max_aggregation_window_seconds=float(payload["max_aggregation_window_seconds"]),
+        retention_reference_window_seconds=float(payload["retention_reference_window_seconds"]),
+        max_source_gap_seconds=float(payload["max_source_gap_seconds"]),
     )
     validate_approved_protocol(protocol)
     return protocol
