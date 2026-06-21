@@ -27,3 +27,23 @@ class Protocol:
     flows_lpm: tuple[float, ...]
     duration_minutes: int
     limits: AcceptanceLimits
+
+
+@dataclass(frozen=True)
+class BenchSample:
+    environment_id: str
+    flow_lpm: float
+    inspired_temp_c: float
+    humidity_gain_mg_l: float
+    pressure_drop_pa: float
+    inspired_co2_percent: float
+    dead_space_ml: float
+    retained_performance_percent: float
+    droplets_detected: bool
+    particles_above_control: bool
+
+
+@dataclass(frozen=True)
+class AcceptanceResult:
+    passed: bool
+    failures: tuple[str, ...]
