@@ -18,7 +18,6 @@ PHYSICAL_DOMAINS = {
     "pressure_drop_pa": (0, 500),
     "inspired_co2_percent": (0, 5),
     "dead_space_ml": (0, 500),
-    "retained_performance_percent": (0, 100),
 }
 BOOLEAN_FIELDS = ("droplets_detected", "particles_above_control")
 

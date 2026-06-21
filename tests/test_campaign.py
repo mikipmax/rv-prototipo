@@ -84,12 +84,27 @@ def test_requires_positive_initial_reference_gain():
     with pytest.raises(ValueError, match="ganancia inicial"):
         evaluate_campaign(items, PROTOCOL)
 
-def test_rejects_retention_above_one_hundred():
+def test_retention_above_one_hundred_is_valid_and_can_pass():
     items = measurements()
     final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
     items = replace_one(items, lambda item: item is final, inspired_humidity_mg_l=final.inspired_humidity_mg_l + 1, humidity_gain_mg_l=final.humidity_gain_mg_l + 1)
-    with pytest.raises(ValueError, match="retencion"):
-        evaluate_campaign(items, PROTOCOL)
+    result = evaluate_campaign(items, PROTOCOL)
+    run = next(run for run in result.runs if run.environment_id == "ac_16")
+    assert run.retained_performance_percent > 100
+    assert result.passed
+
+
+def test_negative_retention_is_a_contextual_criterion_failure():
+    items = measurements()
+    final = next(item for item in items if item.environment_id == "ac_16" and item.timestamp_s == 14400)
+    negative_gain = -1.0
+    items = replace_one(items, lambda item: item is final, inspired_humidity_mg_l=final.inlet_humidity_mg_l + negative_gain, humidity_gain_mg_l=negative_gain)
+    result = evaluate_campaign(items, PROTOCOL)
+    run = next(run for run in result.runs if run.environment_id == "ac_16")
+    assert run.retained_performance_percent < 0
+    assert result.passed is False
+    assert "ac_16@14400:retention" in result.failures
+
 
 @pytest.mark.parametrize(("changes", "code"), [({"pressure_drop_pa": 100}, "pressure"), ({"inspired_co2_percent": 1}, "co2")])
 def test_real_criterion_failure_returns_contextual_failed_result(changes, code):

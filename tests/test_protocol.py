@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hme_bench.models import AcceptanceLimits, EnvironmentPoint
+from hme_bench.models import AcceptanceLimits, EnvironmentPoint, Protocol
 from hme_bench.protocol import load_protocol
 
 
@@ -140,3 +140,20 @@ def test_rejects_invalid_or_changed_campaign_settings(tmp_path, field, value):
 
     with pytest.raises(ValueError, match=f"approved protocol changed at {field}"):
         load_protocol(changed_path)
+
+
+def test_protocol_constructor_remains_backward_compatible():
+    loaded = load_protocol(PROTOCOL_PATH)
+    legacy = Protocol(
+        loaded.environments, loaded.flows_lpm, loaded.duration_minutes, loaded.limits
+    )
+    keyword_legacy = Protocol(
+        environments=loaded.environments,
+        flows_lpm=loaded.flows_lpm,
+        duration_minutes=loaded.duration_minutes,
+        limits=loaded.limits,
+    )
+    for protocol in (legacy, keyword_legacy):
+        assert protocol.environment_temp_tolerance_c == 0.5
+        assert protocol.flow_tolerance_lpm == 0.5
+        assert protocol.retention_reference_flow_lpm == 30.0

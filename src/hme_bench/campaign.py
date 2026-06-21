@@ -110,8 +110,8 @@ def evaluate_campaign(
         if not math.isfinite(initial_gain) or initial_gain <= 0:
             raise ValueError(f"{environment_id}: ganancia inicial debe ser positiva")
         retention = reference[-1].humidity_gain_mg_l / initial_gain * 100.0
-        if not math.isfinite(retention) or not 0.0 <= retention <= 100.0:
-            raise ValueError(f"{environment_id}: retencion calculada fuera de 0..100")
+        if not math.isfinite(retention):
+            raise ValueError(f"{environment_id}: retencion calculada no finita")
 
         sample_results = []
         run_failures = []

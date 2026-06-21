@@ -196,10 +196,17 @@ def test_physical_domain_boundaries_are_valid_input(field, value):
         ("inspired_co2_percent", 5.1),
         ("dead_space_ml", -1),
         ("dead_space_ml", 501),
-        ("retained_performance_percent", -1),
-        ("retained_performance_percent", 101),
     ],
 )
 def test_out_of_physical_domain_is_rejected(field, value):
     with pytest.raises(ValueError, match=f"out of physical domain: {field}"):
         evaluate_sample(valid_sample(**{field: value}), PROTOCOL)
+
+
+@pytest.mark.parametrize(("retention", "passed"), [(-1, False), (101, True), (250, True)])
+def test_retention_is_finite_but_not_physically_bounded(retention, passed):
+    result = evaluate_sample(
+        valid_sample(retained_performance_percent=retention), PROTOCOL
+    )
+    assert result.passed is passed
+    assert ("retention" in result.failures) is (not passed)

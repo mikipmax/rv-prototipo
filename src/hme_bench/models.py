@@ -27,9 +27,9 @@ class Protocol:
     flows_lpm: tuple[float, ...]
     duration_minutes: int
     limits: AcceptanceLimits
-    environment_temp_tolerance_c: float
-    flow_tolerance_lpm: float
-    retention_reference_flow_lpm: float
+    environment_temp_tolerance_c: float = 0.5
+    flow_tolerance_lpm: float = 0.5
+    retention_reference_flow_lpm: float = 30.0
 
 
 @dataclass(frozen=True)
