@@ -13,6 +13,7 @@ from hme_bench.screening import (
     FINALIZED_HEADERS,
     ScreeningRunContext,
     ScreeningRunInput,
+    evaluate_characterization_csv,
     finalize_screening_session,
     read_screening_schedule,
     verify_finalized_session_artifact,
@@ -204,3 +205,24 @@ def test_finalized_schema_contains_replay_bundle_fields(tmp_path):
         "calibration_evidence_path", "calibration_evidence_sha256",
         "leak_evidence_path", "leak_evidence_sha256", "session_valid",
     } <= set(rows[0])
+
+
+def test_characterization_public_gate_accepts_cold_environment(tmp_path):
+    raw = tmp_path / "cold.csv"
+    write_raw(raw, 30)
+    text = raw.read_text(encoding="utf-8").replace("ac_16", "cold_6")
+    text = text.replace(",16,25,22,60,", ",6,25,16,80,")
+    raw.write_text(text, encoding="utf-8")
+    calibration, leak = evidence(tmp_path)
+    context = ScreeningRunContext(
+        run_id="COLD-R1", session_id="CHAR-1", unit_id="U1",
+        variant_id="V1", replicate=1, schedule_sequence="COLD-1",
+        schedule_sha256="a" * 64, raw_sha256=sha(raw),
+        calibration_valid=True, leak_check_valid=True,
+        calibration_evidence_path=calibration,
+        calibration_evidence_sha256=sha(calibration),
+        leak_evidence_path=leak, leak_evidence_sha256=sha(leak),
+    )
+    result = evaluate_characterization_csv(raw, PROTOCOL, context, "cold_6")
+    assert result.passed
+    assert result.analysis_start_s == 120

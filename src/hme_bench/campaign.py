@@ -161,6 +161,76 @@ def _validate_windows(environment_id, run_measurements, required_duration, proto
     return duration
 
 
+def evaluate_environment_run(
+    measurements: tuple[CampaignMeasurement, ...], protocol: Protocol,
+    environment_id: str,
+) -> EnvironmentRunResult:
+    """Replay one complete environment run through the approved four-hour gate."""
+    validate_approved_protocol(protocol)
+    approved = {environment.id: environment for environment in protocol.environments}
+    if type(environment_id) is not str or environment_id not in approved:
+        raise ValueError("environment_id must identify one approved environment")
+    if type(measurements) is not tuple or not measurements:
+        raise ValueError("non-empty measurement tuple required")
+    for measurement in measurements:
+        if type(measurement) is not CampaignMeasurement:
+            raise ValueError("CampaignMeasurement required")
+        _validate_measurement(measurement)
+        if measurement.environment_id != environment_id:
+            raise ValueError("measurement environment_id does not match requested run")
+
+    required_duration = protocol.duration_minutes * 60
+    duration_seconds = _validate_windows(
+        environment_id, measurements, required_duration, protocol
+    )
+    snapped = []
+    for measurement in measurements:
+        _validate_environment(measurement, approved[environment_id], protocol)
+        snapped.append((measurement, _snap_flow(
+            measurement.flow_lpm, protocol, _context(measurement)
+        )))
+    covered = {target for _, target in snapped}
+    missing = [flow for flow in protocol.flows_lpm if flow not in covered]
+    if missing:
+        raise ValueError(f"{environment_id}: cobertura de flujo faltante {missing[0]:g}")
+    reference_flow = protocol.retention_reference_flow_lpm
+    if snapped[0][1] != reference_flow or snapped[-1][1] != reference_flow:
+        raise ValueError(
+            f"{environment_id}: flujo de referencia debe estar en primera y ultima ventana"
+        )
+    reference_window = protocol.retention_reference_window_seconds
+    first_duration = snapped[0][0].window_end_s - snapped[0][0].window_start_s
+    last_duration = snapped[-1][0].window_end_s - snapped[-1][0].window_start_s
+    if not math.isclose(first_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S) or not math.isclose(last_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S):
+        raise ValueError(
+            f"{environment_id}: ventanas de referencia deben durar {reference_window:g} s"
+        )
+    _, _, initial_gain = _computed_humidity(snapped[0][0])
+    _, _, final_gain = _computed_humidity(snapped[-1][0])
+    if initial_gain <= 0:
+        raise ValueError(f"{environment_id}: ganancia inicial debe ser positiva")
+    retention = final_gain / initial_gain * 100.0
+    if not math.isfinite(retention):
+        raise ValueError(f"{environment_id}: retencion calculada no finita")
+
+    sample_results = []
+    run_failures = []
+    for measurement, target in snapped:
+        raw_result = evaluate_sample(to_bench_sample(measurement, target, retention), protocol)
+        sample_failures = tuple(failure for failure in raw_result.failures if failure != "retention")
+        result = AcceptanceResult(passed=not sample_failures, failures=sample_failures)
+        sample_results.append(result)
+        for failure in sample_failures:
+            run_failures.append(f"{environment_id}@{measurement.timestamp_s:g}:{failure}")
+    if retention < protocol.limits.min_retained_performance_percent:
+        run_failures.append(f"{environment_id}:retention")
+    return EnvironmentRunResult(
+        environment_id=environment_id, duration_seconds=duration_seconds,
+        retained_performance_percent=retention, sample_results=tuple(sample_results),
+        passed=not run_failures, failures=tuple(run_failures),
+    )
+
+
 def evaluate_campaign(
     measurements: tuple[CampaignMeasurement, ...], protocol: Protocol
 ) -> CampaignResult:
@@ -177,62 +247,11 @@ def evaluate_campaign(
     grouped = {environment_id: [] for environment_id in approved_ids}
     for measurement in measurements:
         grouped[measurement.environment_id].append(measurement)
-    environments = {environment.id: environment for environment in protocol.environments}
-    required_duration = protocol.duration_minutes * 60
     runs = []
     campaign_failures = []
 
     for environment_id in approved_ids:
-        run_measurements = grouped[environment_id]
-        duration_seconds = _validate_windows(
-            environment_id, run_measurements, required_duration, protocol
-        )
-        snapped = []
-        for measurement in run_measurements:
-            _validate_environment(measurement, environments[environment_id], protocol)
-            snapped.append((measurement, _snap_flow(measurement.flow_lpm, protocol, _context(measurement))))
-        covered = {target for _, target in snapped}
-        missing = [flow for flow in protocol.flows_lpm if flow not in covered]
-        if missing:
-            raise ValueError(f"{environment_id}: cobertura de flujo faltante {missing[0]:g}")
-        reference_flow = protocol.retention_reference_flow_lpm
-        if snapped[0][1] != reference_flow or snapped[-1][1] != reference_flow:
-            raise ValueError(
-                f"{environment_id}: flujo de referencia debe estar en primera y ultima ventana"
-            )
-        reference_window = protocol.retention_reference_window_seconds
-        first_duration = snapped[0][0].window_end_s - snapped[0][0].window_start_s
-        last_duration = snapped[-1][0].window_end_s - snapped[-1][0].window_start_s
-        if not math.isclose(first_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S) or not math.isclose(last_duration, reference_window, rel_tol=0.0, abs_tol=TIME_TOLERANCE_S):
-            raise ValueError(
-                f"{environment_id}: ventanas de referencia deben durar {reference_window:g} s"
-            )
-        _, _, initial_gain = _computed_humidity(snapped[0][0])
-        _, _, final_gain = _computed_humidity(snapped[-1][0])
-        if initial_gain <= 0:
-            raise ValueError(f"{environment_id}: ganancia inicial debe ser positiva")
-        retention = final_gain / initial_gain * 100.0
-        if not math.isfinite(retention):
-            raise ValueError(f"{environment_id}: retencion calculada no finita")
-
-        sample_results = []
-        run_failures = []
-        for measurement, target in snapped:
-            raw_result = evaluate_sample(to_bench_sample(measurement, target, retention), protocol)
-            sample_failures = tuple(failure for failure in raw_result.failures if failure != "retention")
-            result = AcceptanceResult(passed=not sample_failures, failures=sample_failures)
-            sample_results.append(result)
-            for failure in sample_failures:
-                contextual = f"{environment_id}@{measurement.timestamp_s:g}:{failure}"
-                run_failures.append(contextual)
-                campaign_failures.append(contextual)
-        if retention < protocol.limits.min_retained_performance_percent:
-            retention_failure = f"{environment_id}:retention"
-            run_failures.append(retention_failure)
-            campaign_failures.append(retention_failure)
-        runs.append(EnvironmentRunResult(
-            environment_id=environment_id, duration_seconds=duration_seconds,
-            retained_performance_percent=retention, sample_results=tuple(sample_results),
-            passed=not run_failures, failures=tuple(run_failures),
-        ))
+        run = evaluate_environment_run(tuple(grouped[environment_id]), protocol, environment_id)
+        runs.append(run)
+        campaign_failures.extend(run.failures)
     return CampaignResult(runs=tuple(runs), passed=not campaign_failures, failures=tuple(campaign_failures))

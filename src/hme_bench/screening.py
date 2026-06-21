@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Tuple
 
-from hme_bench.acceptance import evaluate_short_screening_sample
+from hme_bench.acceptance import evaluate_sample, evaluate_short_screening_sample
 from hme_bench.acquisition import read_campaign_measurements
 from hme_bench.campaign import (
     TIME_TOLERANCE_S, _context, _snap_flow, _validate_environment,
@@ -237,19 +237,21 @@ def _validate_windows(measurements, protocol):
         raise ValueError("screening must end exactly 1200 s")
 
 
-def _evaluate_measurements(measurements, protocol, context, candidate):
+def _evaluate_measurements(measurements, protocol, context, candidate, environment_id="ac_16"):
     validate_approved_protocol(protocol)
     _validate_context(context)
     if type(measurements) is not tuple or not measurements:
         raise ValueError("non-empty measurement tuple required")
-    environment = next(item for item in protocol.environments if item.id == "ac_16")
+    if environment_id not in {"ac_22", "ac_16", "cold_6"}:
+        raise ValueError("characterization environment must be ac_22, ac_16, or cold_6")
+    environment = next(item for item in protocol.environments if item.id == environment_id)
     targets = []
     for item in measurements:
         if type(item) is not CampaignMeasurement:
             raise ValueError("CampaignMeasurement required")
         _validate_measurement(item)
-        if item.environment_id != "ac_16":
-            raise ValueError("screening environment must be ac_16")
+        if item.environment_id != environment_id:
+            raise ValueError("screening environment does not match requested environment")
         _validate_environment(item, environment, protocol)
         target = _snap_flow(item.flow_lpm, protocol, _context(item))
         if target not in (30, 60):
@@ -271,9 +273,12 @@ def _evaluate_measurements(measurements, protocol, context, candidate):
             continue
         analysis.append(item)
         if candidate:
-            result = evaluate_short_screening_sample(
-                to_bench_sample(item, target, 0), protocol
-            )
+            if environment_id == "ac_16":
+                result = evaluate_short_screening_sample(
+                    to_bench_sample(item, target, 0), protocol
+                )
+            else:
+                result = evaluate_sample(to_bench_sample(item, target, 100), protocol)
             for failure in result.failures:
                 _append_unique(failures, f"{label}:{failure}")
     return ScreeningRunResult(
@@ -301,6 +306,24 @@ def evaluate_screening_csv(path, protocol, context):
         raise ValueError("raw SHA-256 mismatch")
     return _evaluate_measurements(
         read_campaign_measurements(Path(path)), protocol, context, candidate=True
+    )
+
+
+def evaluate_characterization_run(measurements, protocol, context, environment_id):
+    """Evaluate a traceable 20-minute spot characterization in one cold/dry environment."""
+    return _evaluate_measurements(
+        measurements, protocol, context, candidate=True, environment_id=environment_id
+    )
+
+
+def evaluate_characterization_csv(path, protocol, context, environment_id):
+    """Hash-check and replay a spot-characterization CSV."""
+    _validate_context(context)
+    actual = _sha256(path)
+    if actual.lower() != context.raw_sha256.lower():
+        raise ValueError("raw SHA-256 mismatch")
+    return evaluate_characterization_run(
+        read_campaign_measurements(Path(path)), protocol, context, environment_id
     )
 
 

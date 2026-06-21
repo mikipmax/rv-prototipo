@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from hme_bench.acquisition import read_campaign_measurements
-from hme_bench.campaign import evaluate_campaign, to_bench_sample
+from hme_bench.campaign import evaluate_campaign, evaluate_environment_run, to_bench_sample
 from hme_bench.protocol import load_protocol
 from hme_bench.psychrometrics import absolute_humidity_mg_l
 
@@ -57,6 +57,19 @@ def test_complete_calibrated_campaign_passes_end_to_end():
     assert all(run.duration_seconds == 14400 for run in result.runs)
     assert all(run.retained_performance_percent == pytest.approx(100) for run in result.runs)
     assert all(len(run.sample_results) == 6 for run in result.runs)
+
+
+def test_public_single_environment_gate_matches_campaign_run():
+    items = tuple(item for item in measurements() if item.environment_id == "ac_16")
+    direct = evaluate_environment_run(items, PROTOCOL, "ac_16")
+    campaign = evaluate_campaign(measurements(), PROTOCOL)
+    assert direct == next(run for run in campaign.runs if run.environment_id == "ac_16")
+
+
+def test_single_environment_gate_rejects_mixed_or_wrong_environment():
+    items = tuple(item for item in measurements() if item.environment_id == "ac_16")
+    with pytest.raises(ValueError, match="environment_id"):
+        evaluate_environment_run(items, PROTOCOL, "cold_6")
 
 def test_adapter_maps_measurement_and_calculated_values():
     measurement = measurements()[0]

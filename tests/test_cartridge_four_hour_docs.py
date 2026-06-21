@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from hme_bench.finalists import validate_placeholder_report
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = ROOT / "hardware/cartridge-four-hour.md"
@@ -11,30 +13,29 @@ TEMPLATE = ROOT / "data/templates/cartridge_four_hour_results.csv"
 
 EXPECTED_HEADERS = [
     "schema_version",
+    "run_id",
+    "unit_id",
     "variant_id",
     "replicate",
+    "kind",
     "environment_id",
-    "time_min",
-    "flow_lpm",
-    "block_id",
-    "control_id",
-    "schedule_path",
-    "schedule_sha256",
-    "flow_dp_raw_path",
-    "flow_dp_raw_sha256",
-    "co2_raw_path",
-    "co2_raw_sha256",
-    "trh_raw_path",
-    "trh_raw_sha256",
+    "attempt_id",
+    "repeat_reason",
+    "repeat_authorization_evidence_path",
+    "repeat_authorization_evidence_sha256",
+    "study_manifest_path",
+    "study_manifest_sha256",
+    "git_commit",
+    "protocol_config_sha256",
+    "raw_path",
+    "raw_sha256",
     "calibration_evidence_path",
     "calibration_evidence_sha256",
-    "zero_evidence_path",
-    "zero_evidence_sha256",
     "leak_evidence_path",
     "leak_evidence_sha256",
-    "flow_dp_source_rate_hz",
-    "co2_source_rate_hz",
-    "trh_source_rate_hz",
+    "controls_evidence_path",
+    "controls_evidence_sha256",
+    "timepoint_min",
     "mass_g",
     "inlet_temp_c",
     "inlet_rh_percent",
@@ -47,8 +48,7 @@ EXPECTED_HEADERS = [
     "droplets_detected",
     "particles_above_control",
     "retained_performance_percent",
-    "run_valid",
-    "session_valid",
+    "derived_valid",
     "passed",
     "failures",
 ]
@@ -66,6 +66,8 @@ def test_protocol_freezes_traceable_four_hour_gate() -> None:
         "cold_6",
         "cada 30 minutos",
         "0, 30, 60, 90, 120, 150, 180, 210 y 240",
+        "[0, 60 s]",
+        "[14340, 14400 s]",
         "20 Hz",
         "10 Hz",
         "80 %",
@@ -109,6 +111,7 @@ def test_current_report_cannot_imply_a_physical_approval() -> None:
     assert "APROBADA PARA INTEGRACIÓN" not in current
     assert "| APROBADA" not in current
     assert "PASS" not in current
+    assert validate_placeholder_report(REPORT)
 
 
 def test_results_template_has_exact_header_and_no_fake_rows() -> None:

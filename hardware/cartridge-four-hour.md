@@ -31,13 +31,13 @@ El peor ambiente de una variante se congela **antes** del ensayo largo. Para cad
 
 Ensayar cada variante finalista con tres réplicas independientes durante cuatro horas, todas en el mismo peor ambiente predefinido. Ejecutar por bloques aleatorizados con controles intercalados; congelar antes del inicio la agenda y su hash. Documentar calibración, cero y fugas antes y después, condiciones ambientales reales y cualquier desviación. No hay sujetos humanos.
 
-Conservar señales crudas continuas y sus SHA-256: FLOW/DP a 20 Hz, CO₂ a 10 Hz y temperatura/humedad (TRH) a la máxima frecuencia soportada y calibrada por el instrumento. No reducir ni reemplazar los datos crudos con el CSV resumen. Generar resúmenes de línea base/inicio y cada 30 minutos: 0, 30, 60, 90, 120, 150, 180, 210 y 240. Cada resumen referencia las rutas y hashes de sus señales crudas, evidencia y agenda.
+Conservar señales crudas continuas y sus SHA-256: FLOW/DP a 20 Hz, CO₂ a 10 Hz y temperatura/humedad (TRH) a la máxima frecuencia soportada y calibrada por el instrumento. No reducir ni reemplazar los datos crudos con el CSV resumen. Generar resúmenes descriptivos en los timepoints 0, 30, 60, 90, 120, 150, 180, 210 y 240 minutos. Estos timepoints no definen ni desplazan las ventanas normativas y no se centran fuera del rango adquirido. Cada resumen referencia las rutas y hashes de sus señales crudas, evidencia y agenda.
 
 Registrar masa antes y después. Puede registrarse cada 30 minutos únicamente si el procedimiento congelado permite hacerlo sin romper el sello ni alterar el circuito. Si exige desmontaje, no realizar pesajes intermedios: justificarlo y conservar solo masa pre/post. Nunca abrir el conjunto para completar una celda.
 
 ## Cálculo y decisión por réplica
 
-La retención se calcula como `(ganancia de humedad final / ganancia de humedad inicial) × 100`, es decir, **final / inicial**, usando ventanas de 60 s a 30 L/min centradas en 0 y 240 min. La ganancia inicial debe ser positiva y trazable. Cada réplica debe conservar ≥ 80 %.
+La retención se calcula como `(ganancia de humedad final / ganancia de humedad inicial) × 100`, es decir, **final / inicial**. La línea base usa exactamente `[0, 60 s]` y la ventana final exactamente `[14340, 14400 s]`, ambas a 30 L/min. La ganancia inicial debe ser positiva y trazable. Cada réplica debe conservar ≥ 80 %.
 
 Una variante queda `DESCARTADA` si cualquiera de sus tres réplicas:
 
