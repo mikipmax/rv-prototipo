@@ -12,6 +12,7 @@ from hme_bench.models import (
     Protocol,
 )
 from hme_bench.psychrometrics import absolute_humidity_mg_l, humidity_gain_mg_l
+from hme_bench.protocol import validate_approved_protocol
 
 NUMERIC_FIELDS = (
     "timestamp_s", "window_start_s", "window_end_s", "flow_lpm",
@@ -145,6 +146,7 @@ def evaluate_campaign(
     measurements: tuple[CampaignMeasurement, ...], protocol: Protocol
 ) -> CampaignResult:
     """Validate raw integrity and continuous coverage before acceptance."""
+    validate_approved_protocol(protocol)
     for measurement in measurements:
         _validate_measurement(measurement)
 
@@ -172,11 +174,13 @@ def evaluate_campaign(
         missing = [flow for flow in protocol.flows_lpm if flow not in covered]
         if missing:
             raise ValueError(f"{environment_id}: cobertura de flujo faltante {missing[0]:g}")
-        reference = [measurement for measurement, target in snapped if target == protocol.retention_reference_flow_lpm]
-        if len(reference) < 2:
-            raise ValueError(f"{environment_id}: faltan mediciones del flujo de referencia")
-        _, _, initial_gain = _computed_humidity(reference[0])
-        _, _, final_gain = _computed_humidity(reference[-1])
+        reference_flow = protocol.retention_reference_flow_lpm
+        if snapped[0][1] != reference_flow or snapped[-1][1] != reference_flow:
+            raise ValueError(
+                f"{environment_id}: flujo de referencia debe estar en primera y ultima ventana"
+            )
+        _, _, initial_gain = _computed_humidity(snapped[0][0])
+        _, _, final_gain = _computed_humidity(snapped[-1][0])
         if initial_gain <= 0:
             raise ValueError(f"{environment_id}: ganancia inicial debe ser positiva")
         retention = final_gain / initial_gain * 100.0

@@ -217,3 +217,22 @@ def test_campaign_runs_follow_protocol_order_not_input_order():
     assert tuple(run.environment_id for run in result.runs) == tuple(
         environment.id for environment in PROTOCOL.environments
     )
+
+
+def test_retention_reference_must_anchor_first_and_last_windows():
+    items = measurements()
+    pattern = {3600: 30, 7200: 30, 10800: 15, 14400: 60}
+    changed = tuple(
+        replace(item, flow_lpm=pattern[item.timestamp_s])
+        if item.environment_id == "ac_16" else item
+        for item in items
+    )
+    with pytest.raises(ValueError, match="referencia.*primera.*ultima"):
+        evaluate_campaign(changed, PROTOCOL)
+
+
+def test_campaign_rejects_directly_mutated_protocol():
+    mutated_limits = replace(PROTOCOL.limits, max_co2_percent=5.0)
+    mutated = replace(PROTOCOL, limits=mutated_limits)
+    with pytest.raises(ValueError, match="approved protocol changed"):
+        evaluate_campaign(measurements(), mutated)

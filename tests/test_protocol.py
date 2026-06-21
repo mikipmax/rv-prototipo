@@ -1,11 +1,11 @@
 import json
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
 
 from hme_bench.models import AcceptanceLimits, EnvironmentPoint, Protocol
-from hme_bench.protocol import load_protocol
+from hme_bench.protocol import load_protocol, validate_approved_protocol
 
 
 PROTOCOL_PATH = Path("configs/bench_protocol.json")
@@ -157,3 +157,28 @@ def test_protocol_constructor_remains_backward_compatible():
         assert protocol.environment_temp_tolerance_c == 0.5
         assert protocol.flow_tolerance_lpm == 0.5
         assert protocol.retention_reference_flow_lpm == 30.0
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda p: replace(p, flows_lpm=(15.0, 60.0, 30.0)),
+        lambda p: replace(p, duration_minutes=239),
+        lambda p: replace(p, environment_temp_tolerance_c=0.6),
+        lambda p: replace(p, flow_tolerance_lpm=0.6),
+        lambda p: replace(p, retention_reference_flow_lpm=15.0),
+        lambda p: replace(p, environments=(replace(p.environments[0], temp_c=21.0),) + p.environments[1:]),
+        lambda p: replace(p, limits=replace(p.limits, max_co2_percent=5.0)),
+    ],
+)
+def test_public_validator_rejects_direct_protocol_mutations(mutator):
+    protocol = load_protocol(PROTOCOL_PATH)
+    with pytest.raises(ValueError, match="approved protocol changed"):
+        validate_approved_protocol(mutator(protocol))
+
+
+def test_public_validator_accepts_approved_and_legacy_protocol():
+    loaded = load_protocol(PROTOCOL_PATH)
+    legacy = Protocol(loaded.environments, loaded.flows_lpm, loaded.duration_minutes, loaded.limits)
+    validate_approved_protocol(loaded)
+    validate_approved_protocol(legacy)

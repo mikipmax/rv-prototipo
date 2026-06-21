@@ -117,6 +117,48 @@ def _validate_approved_protocol(payload: object) -> None:
     _validate_approved_mapping(payload["limits"], APPROVED_LIMITS, "limits")
 
 
+
+def validate_approved_protocol(protocol: Protocol) -> None:
+    """Reject any in-memory protocol that differs from the approved baseline."""
+    if type(protocol) is not Protocol:
+        raise ValueError("approved protocol changed at root")
+    if type(protocol.environments) is not tuple or any(
+        type(environment) is not EnvironmentPoint for environment in protocol.environments
+    ):
+        raise ValueError("approved protocol changed at environments")
+    if type(protocol.flows_lpm) is not tuple or type(protocol.limits) is not AcceptanceLimits:
+        raise ValueError("approved protocol changed at root")
+    payload = {
+        "environments": [
+            {
+                "id": environment.id,
+                "temp_c": environment.temp_c,
+                "rh_min_percent": environment.rh_min_percent,
+                "rh_max_percent": environment.rh_max_percent,
+                "min_inspired_temp_c": environment.min_inspired_temp_c,
+            }
+            for environment in protocol.environments
+        ],
+        "flows_lpm": list(protocol.flows_lpm),
+        "duration_minutes": protocol.duration_minutes,
+        "limits": {
+            "humidity_gain_mg_l": protocol.limits.humidity_gain_mg_l,
+            "max_pressure_pa_at_30_lpm": protocol.limits.max_pressure_pa_at_30_lpm,
+            "max_pressure_pa_at_60_lpm": protocol.limits.max_pressure_pa_at_60_lpm,
+            "max_co2_percent": protocol.limits.max_co2_percent,
+            "max_dead_space_ml": protocol.limits.max_dead_space_ml,
+            "min_retained_performance_percent": protocol.limits.min_retained_performance_percent,
+        },
+        "environment_temp_tolerance_c": protocol.environment_temp_tolerance_c,
+        "flow_tolerance_lpm": protocol.flow_tolerance_lpm,
+        "retention_reference_flow_lpm": protocol.retention_reference_flow_lpm,
+    }
+    try:
+        _validate_approved_protocol(payload)
+    except ValueError as error:
+        raise ValueError(f"approved protocol changed: {error}") from error
+
+
 def load_protocol(path: Path) -> Protocol:
     payload = json.loads(path.read_text(encoding="utf-8"))
     _validate_approved_protocol(payload)
@@ -139,7 +181,7 @@ def load_protocol(path: Path) -> Protocol:
         **{key: float(value) for key, value in payload["limits"].items()}
     )
 
-    return Protocol(
+    protocol = Protocol(
         environments=environments,
         flows_lpm=tuple(float(flow) for flow in payload["flows_lpm"]),
         duration_minutes=payload["duration_minutes"],
@@ -148,3 +190,5 @@ def load_protocol(path: Path) -> Protocol:
         flow_tolerance_lpm=float(payload["flow_tolerance_lpm"]),
         retention_reference_flow_lpm=float(payload["retention_reference_flow_lpm"]),
     )
+    validate_approved_protocol(protocol)
+    return protocol
