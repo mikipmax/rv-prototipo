@@ -44,11 +44,73 @@ def test_protocol_models_are_frozen():
     [
         ("flows_lpm", [15, 30]),
         ("duration_minutes", 120),
+        ("duration_minutes", 240.9),
     ],
 )
 def test_rejects_changes_to_approved_flows_or_duration(tmp_path, field, value):
     payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
     payload[field] = value
+    changed_path = tmp_path / "changed_protocol.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="approved flows and duration changed"):
+        load_protocol(changed_path)
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "humidity_gain_mg_l",
+        "max_pressure_pa_at_30_lpm",
+        "max_pressure_pa_at_60_lpm",
+        "max_co2_percent",
+        "max_dead_space_ml",
+        "min_retained_performance_percent",
+    ],
+)
+def test_rejects_changes_to_approved_limits(tmp_path, field):
+    payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
+    payload["limits"][field] = 99
+    changed_path = tmp_path / "changed_protocol.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="approved protocol changed at limits"):
+        load_protocol(changed_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", "changed"),
+        ("temp_c", 99),
+        ("rh_min_percent", 99),
+        ("rh_max_percent", 99),
+        ("min_inspired_temp_c", 99),
+    ],
+)
+def test_rejects_changes_to_approved_environment_fields(tmp_path, field, value):
+    payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
+    payload["environments"][0][field] = value
+    changed_path = tmp_path / "changed_protocol.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="approved protocol changed at environments"):
+        load_protocol(changed_path)
+
+
+def test_rejects_changes_to_approved_environment_order(tmp_path):
+    payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
+    payload["environments"].reverse()
+    changed_path = tmp_path / "changed_protocol.json"
+    changed_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="approved protocol changed at environments"):
+        load_protocol(changed_path)
+
+
+@pytest.mark.parametrize("flows", [["15", 30, 60], [True, 30, 60]])
+def test_rejects_non_numeric_or_boolean_flows(tmp_path, flows):
+    payload = json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
+    payload["flows_lpm"] = flows
     changed_path = tmp_path / "changed_protocol.json"
     changed_path.write_text(json.dumps(payload), encoding="utf-8")
 
