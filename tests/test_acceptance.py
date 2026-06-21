@@ -160,3 +160,46 @@ def test_environment_id_must_be_string(invalid):
 def test_indicators_must_be_bool(field, invalid):
     with pytest.raises(ValueError, match=f"invalid boolean field: {field}"):
         evaluate_sample(valid_sample(**{field: invalid}), PROTOCOL)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("inspired_temp_c", -20),
+        ("inspired_temp_c", 50),
+        ("humidity_gain_mg_l", -100),
+        ("humidity_gain_mg_l", 100),
+        ("pressure_drop_pa", 0),
+        ("pressure_drop_pa", 500),
+        ("inspired_co2_percent", 0),
+        ("inspired_co2_percent", 5),
+        ("dead_space_ml", 0),
+        ("dead_space_ml", 500),
+        ("retained_performance_percent", 0),
+        ("retained_performance_percent", 100),
+    ],
+)
+def test_physical_domain_boundaries_are_valid_input(field, value):
+    evaluate_sample(valid_sample(**{field: value}), PROTOCOL)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("inspired_temp_c", -20.1),
+        ("inspired_temp_c", 50.1),
+        ("humidity_gain_mg_l", -100.1),
+        ("humidity_gain_mg_l", 100.1),
+        ("pressure_drop_pa", -1),
+        ("pressure_drop_pa", 501),
+        ("inspired_co2_percent", -1),
+        ("inspired_co2_percent", 5.1),
+        ("dead_space_ml", -1),
+        ("dead_space_ml", 501),
+        ("retained_performance_percent", -1),
+        ("retained_performance_percent", 101),
+    ],
+)
+def test_out_of_physical_domain_is_rejected(field, value):
+    with pytest.raises(ValueError, match=f"out of physical domain: {field}"):
+        evaluate_sample(valid_sample(**{field: value}), PROTOCOL)

@@ -12,6 +12,14 @@ NUMERIC_FIELDS = (
     "dead_space_ml",
     "retained_performance_percent",
 )
+PHYSICAL_DOMAINS = {
+    "inspired_temp_c": (-20, 50),
+    "humidity_gain_mg_l": (-100, 100),
+    "pressure_drop_pa": (0, 500),
+    "inspired_co2_percent": (0, 5),
+    "dead_space_ml": (0, 500),
+    "retained_performance_percent": (0, 100),
+}
 BOOLEAN_FIELDS = ("droplets_detected", "particles_above_control")
 
 
@@ -23,6 +31,9 @@ def _validate_sample(sample: BenchSample) -> None:
         value = getattr(sample, field)
         if type(value) not in (int, float) or not math.isfinite(value):
             raise ValueError(f"invalid numeric field: {field}")
+        domain = PHYSICAL_DOMAINS.get(field)
+        if domain is not None and not domain[0] <= value <= domain[1]:
+            raise ValueError(f"out of physical domain: {field}")
 
     for field in BOOLEAN_FIELDS:
         if type(getattr(sample, field)) is not bool:
