@@ -81,3 +81,36 @@ def test_read_samples_contextualizes_relative_humidity_errors(tmp_path, field, r
 
     with pytest.raises(ValueError, match=rf"fila 2.*{field}"):
         read_samples(csv_path)
+
+
+def test_read_samples_accepts_utf8_bom(tmp_path):
+    csv_path = tmp_path / "bom.csv"
+    csv_path.write_text(f"{HEADER}\n{VALID_ROW}\n", encoding="utf-8-sig")
+
+    assert len(read_samples(csv_path)) == 1
+
+
+def test_read_samples_contextualizes_malformed_csv(tmp_path):
+    csv_path = tmp_path / "malformed.csv"
+    csv_path.write_text(f'"{HEADER}\n{VALID_ROW}\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"CSV invalido.*linea"):
+        read_samples(csv_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "row"),
+    [
+        ("inlet_temp_c", "0.0,ac_16,30.0,-273.15,25.0,21.0,50.0"),
+        ("inspired_temp_c", "0.0,ac_16,30.0,16.0,25.0,-237.3,50.0"),
+        ("inlet_temp_c", "0.0,ac_16,30.0,50.1,25.0,21.0,50.0"),
+    ],
+)
+def test_read_samples_rejects_temperatures_outside_instrument_range(
+    tmp_path, field, row
+):
+    csv_path = tmp_path / "bad_temperature.csv"
+    csv_path.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"fila 2.*{field}"):
+        read_samples(csv_path)

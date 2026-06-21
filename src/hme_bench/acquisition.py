@@ -3,7 +3,7 @@
 import csv
 from math import isfinite
 from pathlib import Path
-from typing import Dict, List, Union
+from typing import Dict, Iterator, List, Optional, Union
 
 from hme_bench.psychrometrics import absolute_humidity_mg_l
 
@@ -23,7 +23,7 @@ REQUIRED_HEADERS = [
 NUMERIC_FIELDS = [field for field in REQUIRED_HEADERS if field != "environment_id"]
 
 
-def _numeric_value(raw_value: str, row_number: int, field: str) -> float:
+def _numeric_value(raw_value: Optional[str], row_number: int, field: str) -> float:
     try:
         value = float(raw_value)
     except (TypeError, ValueError) as error:
@@ -40,24 +40,51 @@ def _absolute_humidity(
     temp_c: float, rh_percent: float, row_number: int, rh_field: str
 ) -> float:
     try:
-        return absolute_humidity_mg_l(temp_c, rh_percent)
-    except ValueError as error:
+        value = absolute_humidity_mg_l(temp_c, rh_percent)
+    except (ArithmeticError, ValueError) as error:
         raise ValueError(f"fila {row_number}, campo {rh_field}: {error}") from error
+    if not isfinite(value):
+        raise ValueError(
+            f"fila {row_number}, campo {rh_field}: humedad absoluta no finita"
+        )
+    return value
+
+
+def _validate_temperature(value: float, row_number: int, field: str) -> None:
+    if not -20.0 <= value <= 50.0:
+        raise ValueError(
+            f"fila {row_number}, campo {field}: debe estar entre -20 y 50 C"
+        )
+
+
+def _csv_rows(reader: csv.DictReader) -> Iterator[Dict[str, Optional[str]]]:
+    try:
+        yield from reader
+    except csv.Error as error:
+        raise ValueError(
+            f"CSV invalido cerca de la linea {reader.line_num}: {error}"
+        ) from error
 
 
 def read_samples(path: Path) -> List[Sample]:
     """Read a CSV run; a valid file containing only its header returns no samples."""
     samples: List[Sample] = []
 
-    with path.open("r", encoding="utf-8", newline="") as csv_file:
+    with path.open("r", encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.DictReader(csv_file, strict=True)
-        if reader.fieldnames != REQUIRED_HEADERS:
+        try:
+            fieldnames = reader.fieldnames
+        except csv.Error as error:
+            raise ValueError(
+                f"CSV invalido cerca de la linea {reader.line_num}: {error}"
+            ) from error
+        if fieldnames != REQUIRED_HEADERS:
             raise ValueError(
                 "encabezado CSV inválido: se requieren exactamente "
                 + ",".join(REQUIRED_HEADERS)
             )
 
-        for row_number, row in enumerate(reader, start=2):
+        for row_number, row in enumerate(_csv_rows(reader), start=2):
             if None in row:
                 raise ValueError(f"fila {row_number}: contiene columnas adicionales")
 
@@ -75,6 +102,8 @@ def read_samples(path: Path) -> List[Sample]:
             inlet_rh = float(sample["inlet_rh_percent"])
             inspired_temp = float(sample["inspired_temp_c"])
             inspired_rh = float(sample["inspired_rh_percent"])
+            _validate_temperature(inlet_temp, row_number, "inlet_temp_c")
+            _validate_temperature(inspired_temp, row_number, "inspired_temp_c")
             sample["inlet_humidity_mg_l"] = _absolute_humidity(
                 inlet_temp, inlet_rh, row_number, "inlet_rh_percent"
             )
