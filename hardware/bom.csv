@@ -1,0 +1,11 @@
+id,qty,function,minimum_spec,calibration_evidence
+FLOW-01,1,flujo bidireccional,-100 a 100 L/min,error <=2%; comparación con patrón
+DP-01,1,presión diferencial,-500 a 500 Pa,error <=1 Pa; cero por corrida
+TRH-IN-01,1,TRH entrada,-20 a 50 C; error <=0.3 C y <=2% HR,sal saturada y termómetro patrón
+TRH-MASK-01,1,TRH inspirada,-20 a 50 C; error <=0.3 C y <=2% HR,sal saturada y termómetro patrón
+CO2-01,1,CO2 inspirado,0 a 5%; respuesta <=1 s,gas cero y patrón certificado
+MASS-01,1,masa cartucho,0 a 500 g; resolución <=0.01 g,pesas patrón
+PART-01,1,partículas,contador óptico o filtro gravimétrico,blanco por sesión
+LUNG-01,1,simulador,"0.3 a 1.5 L/ciclo; 8 a 30 rpm",verificación volumétrica
+ENV-01,1,recinto,"6 a 22 C; 20 a 80% HR",registro independiente
+EXH-01,1,exhalación,"34 +/-1 C; 95 a 100% HR",TRH de referencia
