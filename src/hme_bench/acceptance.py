@@ -40,7 +40,9 @@ def _validate_sample(sample: BenchSample) -> None:
             raise ValueError(f"invalid boolean field: {field}")
 
 
-def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult:
+def _evaluate_sample(
+    sample: BenchSample, protocol: Protocol, *, require_retention: bool
+) -> AcceptanceResult:
     validate_approved_protocol(protocol)
     _validate_sample(sample)
 
@@ -48,11 +50,8 @@ def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult
         raise ValueError(f"unapproved flow_lpm: {sample.flow_lpm:g}")
 
     environment = next(
-        (
-            candidate
-            for candidate in protocol.environments
-            if candidate.id == sample.environment_id
-        ),
+        (candidate for candidate in protocol.environments
+         if candidate.id == sample.environment_id),
         None,
     )
     if environment is None:
@@ -83,7 +82,28 @@ def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult
         failures.append("dead_space")
     if sample.particles_above_control:
         failures.append("particles")
-    if sample.retained_performance_percent < limits.min_retained_performance_percent:
+    if (
+        require_retention
+        and sample.retained_performance_percent
+        < limits.min_retained_performance_percent
+    ):
         failures.append("retention")
 
     return AcceptanceResult(passed=not failures, failures=tuple(failures))
+
+
+def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult:
+    """Evaluate the complete approved campaign, including four-hour retention."""
+    return _evaluate_sample(sample, protocol, require_retention=True)
+
+
+def evaluate_short_screening_sample(
+    sample: BenchSample, protocol: Protocol
+) -> AcceptanceResult:
+    """Evaluate a 20-minute cartridge screen before retention is measurable.
+
+    All sample fields are still type-, finitude-, and domain-validated. The only
+    acceptance criterion omitted is four-hour retained performance; callers must
+    not use this result as evidence of full-campaign acceptance.
+    """
+    return _evaluate_sample(sample, protocol, require_retention=False)

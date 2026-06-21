@@ -1,0 +1,1 @@
+run_id,session_id,run_order,random_seed,raw_sha256,unit_id,variant_id,replicate,control_type,environment_id,environment_temp_c,environment_rh_percent,flow_lpm,duration_min,inlet_temp_c,inspired_temp_c,humidity_gain_mg_l,pressure_pa,co2_percent,dead_space_ml,droplets_detected,particles_above_control,calibration_valid,leak_check_valid,run_valid,passed,discard_reasons
