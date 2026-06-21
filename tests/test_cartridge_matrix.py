@@ -4,6 +4,10 @@ import sys
 from itertools import product
 from pathlib import Path
 
+import pytest
+
+from experiments import generate_cartridge_matrix as generator
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_PATH = ROOT / "experiments" / "cartridge_matrix.csv"
@@ -56,3 +60,26 @@ def test_generator_is_byte_deterministic() -> None:
     second = MATRIX_PATH.read_bytes()
 
     assert first == second
+
+
+def test_failed_generation_preserves_destination_and_removes_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "matrix.csv"
+    previous = (
+        b"variant_id,medium,thickness_mm,frontal_area_cm2,replicates\n"
+        b"SENTINEL,cellulose,4,24,3\n"
+    )
+    destination.write_bytes(previous)
+
+    def fail_during_write(handle) -> None:
+        handle.write("partial output\n")
+        raise RuntimeError("simulated write failure")
+
+    monkeypatch.setattr(generator, "_write_matrix", fail_during_write)
+
+    with pytest.raises(RuntimeError, match="simulated write failure"):
+        generator.generate_matrix(destination)
+
+    assert destination.read_bytes() == previous
+    assert list(tmp_path.iterdir()) == [destination]
