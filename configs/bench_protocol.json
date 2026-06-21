@@ -1,0 +1,18 @@
+{
+  "environments": [
+    {"id": "control", "temp_c": 22, "rh_min_percent": 50, "rh_max_percent": 50, "min_inspired_temp_c": null},
+    {"id": "ac_22", "temp_c": 22, "rh_min_percent": 20, "rh_max_percent": 30, "min_inspired_temp_c": null},
+    {"id": "ac_16", "temp_c": 16, "rh_min_percent": 20, "rh_max_percent": 30, "min_inspired_temp_c": 20},
+    {"id": "cold_6", "temp_c": 6, "rh_min_percent": 20, "rh_max_percent": 80, "min_inspired_temp_c": 14}
+  ],
+  "flows_lpm": [15, 30, 60],
+  "duration_minutes": 240,
+  "limits": {
+    "humidity_gain_mg_l": 5,
+    "max_pressure_pa_at_30_lpm": 100,
+    "max_pressure_pa_at_60_lpm": 200,
+    "max_co2_percent": 1,
+    "max_dead_space_ml": 50,
+    "min_retained_performance_percent": 80
+  }
+}
