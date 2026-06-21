@@ -1,38 +1,42 @@
 # Cribado corto de cartuchos HME
 
-> **PENDIENTE DE ENSAYO FÍSICO.** Protocolo solo para banco instrumentado. No usar en personas ni como evidencia clínica.
+> **PENDIENTE DE ENSAYO FÍSICO.** Solo banco instrumentado. Sin uso humano ni afirmaciones clínicas.
 
-## Unidades y aleatorización
+## Unidades y agenda congelada
 
-Se comparan 12 variantes por triplicado: **36 cartuchos físicos** independientes, con IDs V01-R1 a V12-R3. Los controles no cuentan entre los 36. Antes de ver resultados se registra una semilla y se congela el orden aleatorio reproducible:
+Hay 12 variantes por triplicado: **36 cartuchos físicos** V01-R1 a V12-R3. Controles fuera de esos 36. Registrar semilla antes de observar resultados.
 
-    python experiments/generate_screening_schedule.py --seed 20260621 --output data/schedules/cartridge_screening.csv
+Etapa 30 L/min:
 
-El CSV conserva semilla, orden e ID. Cambiar la semilla después de observar mediciones invalida la sesión.
+    python experiments/generate_screening_schedule.py --stage 30 --seed 20260621 --output data/schedules/stage30.csv
 
-## Controles y sesión válida
+Etapa 60 L/min, solo supervivientes y con semilla distinta registrada:
 
-Cada sesión incluye blanco sin medio y HME comercial de referencia, antes y después si hace falta medir deriva. Los controles evalúan deriva y validez de sesión; no declaran aprobada una variante.
+    python experiments/generate_screening_schedule.py --stage 60 --seed 20260622 --prior-seed 20260621 --survivors data/derived/stage30_survivors.csv --output data/schedules/stage60.csv
 
-Calibraciones y leak-check deben ser válidos. Cada archivo crudo se conserva inmutable en data/raw/ y su SHA-256 se registra. Sin hash, con fuga, calibración inválida, ambiente fuera de rango o registro incompleto, la corrida es inválida y se repite; nunca se marca PASS.
+El generador rechaza una etapa 60 sin --prior-seed o con una semilla igual a la de etapa 30; ambas quedan registradas. Con cero supervivientes, etapa 60 genera controles pre/post solamente. Cada etapa siempre inicia con blank+commercial, intercala commercial después de cada bloque de hasta 12 variantes y termina con blank+commercial. sequence_id es único.
 
-## Etapa 1: 30 L/min
+## Controles y deriva de sesión
 
-Cada unidad corre **20 min** en ac_16 a 30 L/min, ambiente real 16 ± 0.5 °C y RH 20–30 %. Descarte inmediato por:
+Los mismos controles se aplican en 30 y 60 L/min. Se requieren siempre blank y HME comercial pre y post, y commercial intercalado cada 12 variantes. Comparar cada post/intercalado con su pre del mismo tipo:
 
-- gotas;
-- partículas sobre control;
-- presión >= **100 Pa**;
-- CO₂ >= 1 %;
-- ganancia de humedad < 5 mg/L;
-- temperatura inspirada < 20 °C;
-- espacio muerto >= 50 mL;
-- corrida, calibración o leak-check inválidos.
+- |deriva de ganancia de humedad| <= 0.5 mg/L;
+- |deriva de temperatura inspirada| <= 0.5 °C;
+- |deriva de CO₂| <= 0.1 puntos porcentuales;
+- |deriva de presión| <= 5 Pa a 30 L/min o <= 10 Pa a 60 L/min.
 
-evaluate_short_screening_sample valida protocolo, tipos, finitud, dominios y todos esos criterios; omite únicamente retención de cuatro horas. No equivale a aceptación completa.
+Gotas, partículas o control inválido invalidan la sesión. validate_session_controls deriva la decisión. Si la sesión es inválida, ninguna variante puede declararse PASS. Los controles no aprueban variantes.
 
-## Etapa 2: 60 L/min
+## Raw temporal y validez
 
-Solo supervivientes repiten 20 min a 60 L/min. Presión < **200 Pa**; los demás criterios permanecen. Las **tres réplicas** independientes deben pasar ambos caudales. Un fallo descarta la variante; no se promedian fallos.
+Cada corrida usa ventanas contiguas de máximo 60 s desde t=0 hasta al menos 1200 s, timestamps crecientes y frontera exacta en t=120 s. Cada ventana exige FLOW/DP >=20 Hz, CO₂ >=10 Hz, gaps <=0.1/0.2 s, calibración y leak-check vigentes. Ambiente real ac_16: 16 ±0.5 °C, RH 20–30 %, flujo objetivo 30 o 60 dentro de tolerancia.
 
-Usar data/templates/cartridge_results.csv. passed y discard_reasons se llenan solo tras validar hash y corrida. La plantilla no contiene resultados simulados. Superar el cribado solo permite avanzar a cuatro horas.
+Los primeros 120 s estabilizan: transitorios numéricos no deciden, pero gotas o partículas sí fallan por seguridad. El análisis cubre continuamente 120..1200 s. evaluate_screening_csv lee el raw, recalcula humedad desde canales primarios y revalida tipos, dominios, caches, ventanas, conteos, gaps, ambiente y flujo. No se confía en resúmenes manuales.
+
+Raw inmutable en data/raw/ con SHA-256. data/templates/cartridge_results.csv es un esquema vacío. passed, discard_reasons, worst-case, analysis_start_s, analysis_end_s y source_windows son OUTPUT derivados por screening_result_to_record; no entradas editables.
+
+## Puertas
+
+Cada unidad corre **20 min** en ac_16 a 30 L/min. Cualquier ventana de análisis descarta inmediatamente por gotas, partículas, presión >= **100 Pa**, CO₂ >=1 %, humedad <5 mg/L, temperatura <20 °C, espacio muerto >=50 mL o invalidez.
+
+Solo supervivientes repiten 20 min a 60 L/min; presión < **200 Pa**, demás criterios idénticos. Se usa peor caso temporal, nunca promedio que oculte fallo. Las **tres réplicas** independientes deben pasar ambas etapas y la sesión debe ser válida. Un fallo descarta la variante. Superar esta pantalla solo habilita ensayo de cuatro horas.

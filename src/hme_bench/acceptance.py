@@ -106,4 +106,10 @@ def evaluate_short_screening_sample(
     acceptance criterion omitted is four-hour retained performance; callers must
     not use this result as evidence of full-campaign acceptance.
     """
+    validate_approved_protocol(protocol)
+    _validate_sample(sample)
+    if sample.environment_id != "ac_16":
+        raise ValueError("short screening requires environment_id ac_16")
+    if sample.flow_lpm not in (30, 60):
+        raise ValueError("short screening flow_lpm must be 30 or 60")
     return _evaluate_sample(sample, protocol, require_retention=False)
