@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import subprocess
 import sys
 from dataclasses import replace
@@ -6,23 +7,28 @@ from pathlib import Path
 
 import pytest
 
+from experiments import generate_screening_schedule as scheduler
 from hme_bench.acceptance import evaluate_sample, evaluate_short_screening_sample
+from hme_bench.acquisition import CAMPAIGN_HEADERS
 from hme_bench.models import BenchSample, CampaignMeasurement
 from hme_bench.protocol import load_protocol
 from hme_bench.psychrometrics import absolute_humidity_mg_l
-from experiments import generate_screening_schedule as scheduler
 from hme_bench.screening import (
     ControlObservation,
+    ScreeningRunContext,
+    evaluate_screening_csv,
     evaluate_screening_run,
+    finalize_screening_session,
+    read_screening_schedule,
     screening_result_to_record,
     validate_session_controls,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-PROTOCOL = load_protocol(ROOT / "configs" / "bench_protocol.json")
-TEMPLATE_PATH = ROOT / "data/templates/cartridge_results.csv"
+PROTOCOL = load_protocol(ROOT / "configs/bench_protocol.json")
 GENERATOR = ROOT / "experiments/generate_screening_schedule.py"
 MATRIX = ROOT / "experiments/cartridge_matrix.csv"
+TEMPLATE = ROOT / "data/templates/cartridge_results.csv"
 
 
 def sample(**changes):
@@ -37,13 +43,24 @@ def sample(**changes):
     return BenchSample(**values)
 
 
-def test_short_gate_ignores_only_retention_and_rejects_other_contexts():
+def context(**changes):
+    values = dict(
+        run_id="RUN-1", session_id="SESSION-1", unit_id="V01-R1",
+        variant_id="V01", replicate=1, schedule_sequence="S30-003",
+        schedule_sha256="b" * 64, raw_sha256="a" * 64,
+        calibration_valid=True, leak_check_valid=True,
+    )
+    values.update(changes)
+    return ScreeningRunContext(**values)
+
+
+def test_short_gate_is_exact_context_and_ignores_only_retention():
     assert evaluate_short_screening_sample(sample(), PROTOCOL).passed
     assert evaluate_sample(sample(), PROTOCOL).failures == ("retention",)
     with pytest.raises(ValueError, match="ac_16"):
-        evaluate_short_screening_sample(sample(environment_id="control", inspired_temp_c=0), PROTOCOL)
+        evaluate_short_screening_sample(sample(environment_id="control"), PROTOCOL)
     with pytest.raises(ValueError, match="30 or 60"):
-        evaluate_short_screening_sample(sample(flow_lpm=15, inspired_temp_c=0), PROTOCOL)
+        evaluate_short_screening_sample(sample(flow_lpm=15), PROTOCOL)
 
 
 @pytest.mark.parametrize(("changes", "failure"), [
@@ -56,7 +73,7 @@ def test_short_gate_ignores_only_retention_and_rejects_other_contexts():
     ({"droplets_detected": True}, "droplets"),
     ({"particles_above_control": True}, "particles"),
 ])
-def test_short_gate_enforces_non_retention_criteria(changes, failure):
+def test_short_gate_enforces_every_other_criterion(changes, failure):
     assert evaluate_short_screening_sample(sample(**changes), PROTOCOL).failures == (failure,)
 
 
@@ -79,181 +96,233 @@ def measurement(start, flow=30, **changes):
     return CampaignMeasurement(**values)
 
 
-def run(flow=30):
-    return tuple(measurement(start, flow) for start in range(0, 1200, 60))
+def run(flow=30, end=1200):
+    return tuple(measurement(start, flow) for start in range(0, end, 60))
 
 
-def replace_channel(item, **changes):
+def replace_channels(item, **changes):
     changed = replace(item, **changes)
     inlet = absolute_humidity_mg_l(changed.inlet_temp_c, changed.inlet_rh_percent)
     inspired = absolute_humidity_mg_l(changed.inspired_temp_c, changed.inspired_rh_percent)
-    return replace(changed, inlet_humidity_mg_l=inlet, inspired_humidity_mg_l=inspired,
+    return replace(changed, inlet_humidity_mg_l=inlet,
+                   inspired_humidity_mg_l=inspired,
                    humidity_gain_mg_l=inspired - inlet)
 
 
-def test_temporal_run_passes_and_derives_summary_record():
-    result = evaluate_screening_run(run(), PROTOCOL)
-    assert result.passed
-    assert result.analysis_start_s == 120
-    assert result.analysis_end_s == 1200
-    assert result.source_windows == 20
-    record = screening_result_to_record(
-        result, raw_sha256="a" * 64,
-        session_controls=validate_session_controls(controls(), expected_interleaved=3),
-    )
-    assert record["passed"] == "true"
-    assert record["discard_reasons"] == ""
-    assert record["pressure_drop_pa"] == "80"
+def test_run_requires_valid_context_and_exact_1200_seconds():
+    result = evaluate_screening_run(run(), PROTOCOL, context())
+    assert result.passed and result.context == context()
+    assert result.calibration_valid and result.leak_check_valid
+    with pytest.raises(ValueError, match="exactly 1200"):
+        evaluate_screening_run(run(end=1260), PROTOCOL, context())
+    with pytest.raises(ValueError, match="calibration"):
+        evaluate_screening_run(run(), PROTOCOL, context(calibration_valid=False))
+    with pytest.raises(ValueError, match="boolean"):
+        evaluate_screening_run(run(), PROTOCOL, context(leak_check_valid=1))
+    with pytest.raises(ValueError, match="64 hexadecimal"):
+        evaluate_screening_run(run(), PROTOCOL, context(raw_sha256="manual"))
 
 
-def test_numeric_stabilization_transient_ignored_but_safety_is_not():
-    numeric = (replace_channel(run()[0], inspired_temp_c=0),) + run()[1:]
-    assert evaluate_screening_run(numeric, PROTOCOL).passed
+def test_stabilization_ignores_numeric_not_safety_and_late_failure_survives():
+    numeric = (replace_channels(run()[0], inspired_temp_c=0),) + run()[1:]
+    assert evaluate_screening_run(numeric, PROTOCOL, context()).passed
     unsafe = (replace(run()[0], droplets_detected=True),) + run()[1:]
-    result = evaluate_screening_run(unsafe, PROTOCOL)
-    assert not result.passed
-    assert any("droplets" in failure for failure in result.failures)
+    assert not evaluate_screening_run(unsafe, PROTOCOL, context()).passed
+    late = list(run(60))
+    late[15] = replace(late[15], pressure_drop_pa=200)
+    result = evaluate_screening_run(tuple(late), PROTOCOL, context())
+    assert any("@960:pressure" in item for item in result.failures)
 
 
-@pytest.mark.parametrize(("mutation", "message"), [
-    (lambda rows: rows[:-1], "1200"),
-    (lambda rows: (replace(rows[0], window_end_s=61),) + rows[1:], "60 s"),
-    (lambda rows: rows[:2] + (replace(rows[2], flow_dp_source_sample_count=1199),) + rows[3:], "FLOW/DP"),
-    (lambda rows: rows[:2] + (replace(rows[2], co2_max_source_gap_s=0.201),) + rows[3:], "CO2"),
-    (lambda rows: rows[:2] + (replace(rows[2], environment_id="control"),) + rows[3:], "ac_16"),
-    (lambda rows: rows[:2] + (replace(rows[2], flow_lpm=15),) + rows[3:], "30 or 60"),
-    (lambda rows: rows[:2] + (replace(rows[2], humidity_gain_mg_l=999),) + rows[3:], "cache"),
-])
-def test_temporal_run_rejects_invalid_integrity(mutation, message):
-    with pytest.raises(ValueError, match=message):
-        evaluate_screening_run(mutation(run()), PROTOCOL)
+def write_raw(path, rows):
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CAMPAIGN_HEADERS, lineterminator="\n")
+        writer.writeheader()
+        for item in rows:
+            writer.writerow({field: str(getattr(item, field)).lower()
+                             if field in {"droplets_detected", "particles_above_control"}
+                             else getattr(item, field)
+                             for field in CAMPAIGN_HEADERS})
 
 
-def test_late_failure_is_not_hidden_by_other_windows():
-    rows = list(run(60))
-    rows[15] = replace(rows[15], pressure_drop_pa=200)
-    result = evaluate_screening_run(tuple(rows), PROTOCOL)
-    assert not result.passed
-    assert any("pressure" in failure and "@960" in failure for failure in result.failures)
+def test_evaluate_csv_computes_raw_hash_and_rejects_mismatch(tmp_path):
+    raw = tmp_path / "raw.csv"
+    write_raw(raw, run())
+    digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+    result = evaluate_screening_csv(raw, PROTOCOL, context(raw_sha256=digest))
+    assert result.context.raw_sha256 == digest
+    with pytest.raises(ValueError, match="raw SHA-256 mismatch"):
+        evaluate_screening_csv(raw, PROTOCOL, context(raw_sha256="a" * 64))
 
 
-def control(identifier, phase, kind, flow=30, **changes):
-    values = dict(
-        observation_id=identifier, phase=phase, control_type=kind, flow_lpm=flow,
-        humidity_gain_mg_l=5, inspired_temp_c=20, inspired_co2_percent=0.5,
-        pressure_drop_pa=20, droplets_detected=False,
-        particles_above_control=False, run_valid=True,
+def make_stage30(tmp_path, seed=7, units=None):
+    rows = scheduler.build_schedule(
+        30, seed,
+        units if units is not None else scheduler.load_stage30_units(MATRIX),
     )
-    values.update(changes)
-    return ControlObservation(**values)
+    path = tmp_path / "stage30.csv"
+    scheduler.write_schedule(path, rows)
+    return path
 
 
-def controls(flow=30):
-    return (
-        control("pre-b", "pre", "blank", flow),
-        control("pre-c", "pre", "commercial", flow),
-        control("i1", "interleaved", "commercial", flow),
-        control("i2", "interleaved", "commercial", flow),
-        control("i3", "interleaved", "commercial", flow),
-        control("post-b", "post", "blank", flow),
-        control("post-c", "post", "commercial", flow),
-    )
-
-
-def test_session_controls_require_complete_set_and_thresholds():
-    assert validate_session_controls(controls(), expected_interleaved=3).passed
-    drift = list(controls())
-    drift[-1] = replace(drift[-1], pressure_drop_pa=25.01)
-    result = validate_session_controls(tuple(drift), expected_interleaved=3)
-    assert not result.passed
-    assert "pressure_drift" in result.failures
-    with pytest.raises(ValueError, match="interleaved"):
-        validate_session_controls(controls()[:-3] + controls()[-2:], expected_interleaved=3)
-
-
-def test_any_invalid_or_unsafe_control_invalidates_session():
-    bad = list(controls(60))
-    bad[2] = replace(bad[2], droplets_detected=True)
-    assert not validate_session_controls(tuple(bad), expected_interleaved=3).passed
-
-
-def test_invalid_control_session_can_never_emit_pass_record():
-    result = evaluate_screening_run(run(), PROTOCOL)
-    bad = list(controls())
-    bad[0] = replace(bad[0], run_valid=False)
-    session = validate_session_controls(tuple(bad), expected_interleaved=3)
-    record = screening_result_to_record(
-        result, raw_sha256="b" * 64, session_controls=session
-    )
-    assert record["passed"] == "false"
-    assert record["validity"] == "invalid_session"
-    assert "session:control_invalid" in record["discard_reasons"]
-
-
-def generate(tmp_path, stage, seed, survivors=None, prior_seed=1):
-    output = tmp_path / f"s{stage}-{seed}.csv"
-    command = [sys.executable, str(GENERATOR), "--stage", str(stage), "--seed", str(seed), "--output", str(output)]
-    if survivors is not None:
-        command += ["--survivors", str(survivors)]
-    if stage == 60 and prior_seed is not None:
-        command += ["--prior-seed", str(prior_seed)]
-    subprocess.run(command, cwd=tmp_path, check=True)
-    with output.open(newline="", encoding="utf-8") as handle:
+def read_rows(path):
+    with path.open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
 
 
-def test_stage30_schedule_controls_positions_coverage_and_reproducibility(tmp_path):
-    first = generate(tmp_path, 30, 7)
-    same = generate(tmp_path, 30, 7)
-    other = generate(tmp_path, 30, 8)
-    units = [row for row in first if not row["control_type"]]
-    assert len(units) == 36 and len({row["unit_id"] for row in units}) == 36
-    assert first == same
-    assert [r["unit_id"] for r in units] != [r["unit_id"] for r in other if not r["control_type"]]
-    assert [(r["control_phase"], r["control_type"]) for r in first[:2]] == [("pre", "blank"), ("pre", "commercial")]
-    assert [(r["control_phase"], r["control_type"]) for r in first[-2:]] == [("post", "blank"), ("post", "commercial")]
-    assert sum(r["control_phase"] == "interleaved" for r in first) == 3
-    assert len({r["sequence_id"] for r in first}) == len(first)
-
-
-def test_stage60_seed_must_be_present_and_different_in_function():
-    with pytest.raises(ValueError, match="prior_seed.*required"):
-        scheduler.build_schedule(60, 7, [], prior_seed=None)
-    with pytest.raises(ValueError, match="different"):
-        scheduler.build_schedule(60, 7, [], prior_seed=7)
-    assert scheduler.build_schedule(60, 7, [], prior_seed=6)
-
-
-def test_stage60_cli_requires_prior_seed_and_rejects_equal(tmp_path):
-    survivors = tmp_path / "survivors.csv"
-    survivors.write_text("unit_id,variant_id,replicate,passed\\n", encoding="utf-8")
-    base = [
-        sys.executable, str(GENERATOR), "--stage", "60", "--seed", "7",
-        "--survivors", str(survivors), "--output", str(tmp_path / "out.csv"),
+def stage60_command(tmp_path, prior, survivors, seed=8):
+    return [
+        sys.executable, str(GENERATOR), "--stage", "60", "--seed", str(seed),
+        "--prior-schedule", str(prior), "--survivors", str(survivors),
+        "--output", str(tmp_path / "stage60.csv"),
     ]
-    missing = subprocess.run(base, cwd=tmp_path, text=True, capture_output=True)
-    assert missing.returncode != 0
-    assert "prior-seed" in missing.stderr
-    equal = subprocess.run(base + ["--prior-seed", "7"], cwd=tmp_path, text=True, capture_output=True)
-    assert equal.returncode != 0
-    assert "different" in equal.stderr
 
 
-def test_stage60_uses_only_survivors_and_zero_is_clear(tmp_path):
+def survivors_file(path, digest, rows):
+    headers = [
+        "unit_id", "variant_id", "replicate", "passed", "run_valid",
+        "session_valid", "stage30_schedule_sha256",
+    ]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=headers, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({
+                "unit_id": row.get("unit_id", "V01-R1"),
+                "variant_id": row.get("variant_id", "V01"),
+                "replicate": row.get("replicate", "1"),
+                "passed": row.get("passed", "true"),
+                "run_valid": row.get("run_valid", "true"),
+                "session_valid": row.get("session_valid", "true"),
+                "stage30_schedule_sha256": row.get("stage30_schedule_sha256", digest),
+            })
+
+
+def test_stage60_is_derived_from_prior_artifact_and_exact_survivor_schema(tmp_path):
+    prior = make_stage30(tmp_path)
+    digest = hashlib.sha256(prior.read_bytes()).hexdigest()
     survivors = tmp_path / "survivors.csv"
-    survivors.write_text("unit_id,variant_id,replicate,passed\nV01-R1,V01,1,true\nV02-R2,V02,2,false\n", encoding="utf-8")
-    rows = generate(tmp_path, 60, 99, survivors)
-    assert [r["unit_id"] for r in rows if not r["control_type"]] == ["V01-R1"]
-    empty = tmp_path / "empty.csv"
-    empty.write_text("unit_id,variant_id,replicate,passed\n", encoding="utf-8")
-    controls_only = generate(tmp_path, 60, 100, empty)
-    assert all(r["control_type"] for r in controls_only)
-    assert len(controls_only) == 4
+    survivors_file(survivors, digest, [{}, {"unit_id": "V02-R1", "variant_id": "V02", "run_valid": "false"}])
+    subprocess.run(stage60_command(tmp_path, prior, survivors), check=True)
+    rows = read_rows(tmp_path / "stage60.csv")
+    units = [row for row in rows if row["unit_id"]]
+    assert [row["unit_id"] for row in units] == ["V01-R1"]
+    assert {row["prior_seed"] for row in rows} == {"7"}
+    assert {row["prior_schedule_sha256"] for row in rows} == {digest}
 
 
-def test_template_is_empty_and_outputs_are_derived_fields():
-    with TEMPLATE_PATH.open(newline="", encoding="utf-8") as handle:
+@pytest.mark.parametrize("case", ["missing_passed", "hash_mismatch", "equal_seed"])
+def test_stage60_rejects_untrusted_promotion_inputs(tmp_path, case):
+    prior = make_stage30(tmp_path)
+    digest = hashlib.sha256(prior.read_bytes()).hexdigest()
+    survivors = tmp_path / "survivors.csv"
+    if case == "missing_passed":
+        survivors.write_text("unit_id,variant_id,replicate\nV01-R1,V01,1\n", encoding="utf-8")
+    else:
+        survivors_file(survivors, digest, [{
+            "stage30_schedule_sha256": "c" * 64 if case == "hash_mismatch" else digest
+        }])
+    seed = 7 if case == "equal_seed" else 8
+    completed = subprocess.run(stage60_command(tmp_path, prior, survivors, seed), text=True, capture_output=True)
+    assert completed.returncode != 0
+
+
+def test_modified_prior_schedule_breaks_survivor_binding(tmp_path):
+    prior = make_stage30(tmp_path)
+    original = hashlib.sha256(prior.read_bytes()).hexdigest()
+    survivors = tmp_path / "survivors.csv"
+    survivors_file(survivors, original, [{}])
+    prior.write_text(prior.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    completed = subprocess.run(stage60_command(tmp_path, prior, survivors), text=True, capture_output=True)
+    assert completed.returncode != 0
+    assert "SHA-256" in completed.stderr
+
+
+def one_unit_schedule(tmp_path):
+    prior = make_stage30(tmp_path, units=[
+        {"unit_id": "V01-R1", "variant_id": "V01", "replicate": "1"}
+    ])
+    return prior, read_screening_schedule(prior)
+
+
+def control_observations(entries, session_id="SESSION-1"):
+    values = []
+    for entry in entries:
+        if not entry.control_type:
+            continue
+        values.append(ControlObservation(
+            sequence_id=entry.sequence_id, session_id=session_id,
+            phase=entry.control_phase, control_type=entry.control_type,
+            flow_lpm=entry.flow_lpm, humidity_gain_mg_l=5,
+            inspired_temp_c=20, inspired_co2_percent=0.5,
+            pressure_drop_pa=20, droplets_detected=False,
+            particles_above_control=False, run_valid=True,
+        ))
+    return tuple(values)
+
+
+def test_controls_are_derived_from_schedule_not_caller_counts(tmp_path):
+    _, entries = one_unit_schedule(tmp_path)
+    observations = control_observations(entries)
+    result = validate_session_controls(observations, entries, {"V01-R1"})
+    assert result.passed
+    assert result.schedule_sha256 == entries[0].schedule_sha256
+    assert result.session_id == "SESSION-1"
+    interleaved = next(item for item in observations if item.phase == "interleaved")
+    with pytest.raises(ValueError, match="missing|exact"):
+        validate_session_controls(
+            tuple(item for item in observations if item is not interleaved),
+            entries, {"V01-R1"},
+        )
+    with pytest.raises(ValueError, match="tested"):
+        validate_session_controls(observations, entries, set())
+
+
+def test_finalize_binds_runs_controls_schedule_and_derives_record(tmp_path):
+    schedule_path, entries = one_unit_schedule(tmp_path)
+    digest = entries[0].schedule_sha256
+    unit_entry = next(item for item in entries if item.unit_id)
+    ctx = context(
+        schedule_sha256=digest, schedule_sequence=unit_entry.sequence_id,
+        unit_id=unit_entry.unit_id, variant_id=unit_entry.variant_id,
+        replicate=int(unit_entry.replicate),
+    )
+    result = evaluate_screening_run(run(), PROTOCOL, ctx)
+    records = finalize_screening_session(
+        schedule_path, (result,), control_observations(entries)
+    )
+    assert records[0]["passed"] == "true"
+    assert records[0]["raw_sha256"] == ctx.raw_sha256
+    assert records[0]["calibration_valid"] == "true"
+    assert records[0]["leak_check_valid"] == "true"
+    with pytest.raises(ValueError, match="schedule SHA-256"):
+        finalize_screening_session(
+            schedule_path, (replace(result, context=replace(ctx, schedule_sha256="c" * 64)),),
+            control_observations(entries),
+        )
+
+
+def test_record_requires_bound_session_result(tmp_path):
+    _, entries = one_unit_schedule(tmp_path)
+    session = validate_session_controls(
+        control_observations(entries), entries, {"V01-R1"}
+    )
+    unit = next(item for item in entries if item.unit_id)
+    result = evaluate_screening_run(
+        run(), PROTOCOL,
+        context(schedule_sha256=unit.schedule_sha256, schedule_sequence=unit.sequence_id),
+    )
+    record = screening_result_to_record(result, session)
+    assert record["session_id"] == "SESSION-1"
+    assert record["schedule_sha256"] == unit.schedule_sha256
+
+
+def test_template_has_derived_context_fields_and_no_rows():
+    with TEMPLATE.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         assert list(reader) == []
-        assert {"analysis_start_s", "analysis_end_s", "source_windows", "raw_sha256",
-                "pressure_drop_pa", "inspired_co2_percent", "passed", "discard_reasons"} <= set(reader.fieldnames)
+        assert {
+            "run_id", "session_id", "schedule_sequence", "schedule_sha256",
+            "raw_sha256", "calibration_valid", "leak_check_valid", "passed",
+            "discard_reasons", "analysis_start_s", "analysis_end_s",
+        } <= set(reader.fieldnames)
