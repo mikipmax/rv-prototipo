@@ -1,0 +1,3 @@
+timestamp_s,environment_id,flow_lpm,inlet_temp_c,inlet_rh_percent,inspired_temp_c,inspired_rh_percent
+0.0,ac_16,30.0,16.0,25.0,21.0,50.0
+0.1,ac_16,30.1,16.0,25.1,21.1,50.2
