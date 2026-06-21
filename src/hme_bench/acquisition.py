@@ -120,8 +120,10 @@ CAMPAIGN_HEADERS = [
     "timestamp_s",
     "window_start_s",
     "window_end_s",
-    "source_sample_count",
-    "max_source_gap_s",
+    "flow_dp_source_sample_count",
+    "co2_source_sample_count",
+    "flow_dp_max_source_gap_s",
+    "co2_max_source_gap_s",
     "environment_id",
     "flow_lpm",
     "inlet_temp_c",
@@ -136,7 +138,7 @@ CAMPAIGN_HEADERS = [
 ]
 CAMPAIGN_NUMERIC_FIELDS = [
     field for field in CAMPAIGN_HEADERS
-    if field not in {"source_sample_count", "environment_id", "droplets_detected", "particles_above_control"}
+    if field not in {"flow_dp_source_sample_count", "co2_source_sample_count", "environment_id", "droplets_detected", "particles_above_control"}
 ]
 
 
@@ -183,10 +185,11 @@ def read_campaign_measurements(path: Path) -> tuple[CampaignMeasurement, ...]:
                 field: _numeric_value(row[field], row_number, field)
                 for field in CAMPAIGN_NUMERIC_FIELDS
             }
-            if values["max_source_gap_s"] < 0:
-                raise ValueError(
-                    f"fila {row_number}, campo max_source_gap_s: debe ser >= 0"
-                )
+            for gap_field in ("flow_dp_max_source_gap_s", "co2_max_source_gap_s"):
+                if values[gap_field] < 0:
+                    raise ValueError(
+                        f"fila {row_number}, campo {gap_field}: debe ser >= 0"
+                    )
             _validate_temperature(values["inlet_temp_c"], row_number, "inlet_temp_c")
             _validate_temperature(
                 values["inspired_temp_c"], row_number, "inspired_temp_c"
@@ -208,10 +211,16 @@ def read_campaign_measurements(path: Path) -> tuple[CampaignMeasurement, ...]:
                     timestamp_s=values["timestamp_s"],
                     window_start_s=values["window_start_s"],
                     window_end_s=values["window_end_s"],
-                    source_sample_count=_integer_value(
-                        row["source_sample_count"], row_number, "source_sample_count"
+                    flow_dp_source_sample_count=_integer_value(
+                        row["flow_dp_source_sample_count"], row_number,
+                        "flow_dp_source_sample_count"
                     ),
-                    max_source_gap_s=values["max_source_gap_s"],
+                    co2_source_sample_count=_integer_value(
+                        row["co2_source_sample_count"], row_number,
+                        "co2_source_sample_count"
+                    ),
+                    flow_dp_max_source_gap_s=values["flow_dp_max_source_gap_s"],
+                    co2_max_source_gap_s=values["co2_max_source_gap_s"],
                     environment_id=environment_id,
                     flow_lpm=values["flow_lpm"],
                     inlet_temp_c=values["inlet_temp_c"],

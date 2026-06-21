@@ -32,7 +32,10 @@ class Protocol:
     retention_reference_flow_lpm: float = 30.0
     max_aggregation_window_seconds: float = 3600.0
     retention_reference_window_seconds: float = 60.0
-    max_source_gap_seconds: float = 0.2
+    flow_dp_source_rate_hz: float = 20.0
+    co2_source_rate_hz: float = 10.0
+    flow_dp_max_source_gap_seconds: float = 0.1
+    co2_max_source_gap_seconds: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -60,8 +63,10 @@ class CampaignMeasurement:
     timestamp_s: float
     window_start_s: float
     window_end_s: float
-    source_sample_count: int
-    max_source_gap_s: float
+    flow_dp_source_sample_count: int
+    co2_source_sample_count: int
+    flow_dp_max_source_gap_s: float
+    co2_max_source_gap_s: float
     environment_id: str
     flow_lpm: float
     inlet_temp_c: float

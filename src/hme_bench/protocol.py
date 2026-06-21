@@ -13,7 +13,10 @@ APPROVED_CAMPAIGN_SETTINGS = {
     "retention_reference_flow_lpm": 30.0,
     "max_aggregation_window_seconds": 3600.0,
     "retention_reference_window_seconds": 60.0,
-    "max_source_gap_seconds": 0.2,
+    "flow_dp_source_rate_hz": 20.0,
+    "co2_source_rate_hz": 10.0,
+    "flow_dp_max_source_gap_seconds": 0.1,
+    "co2_max_source_gap_seconds": 0.2,
 }
 APPROVED_ENVIRONMENTS = (
     {
@@ -157,7 +160,10 @@ def validate_approved_protocol(protocol: Protocol) -> None:
         "retention_reference_flow_lpm": protocol.retention_reference_flow_lpm,
         "max_aggregation_window_seconds": protocol.max_aggregation_window_seconds,
         "retention_reference_window_seconds": protocol.retention_reference_window_seconds,
-        "max_source_gap_seconds": protocol.max_source_gap_seconds,
+        "flow_dp_source_rate_hz": protocol.flow_dp_source_rate_hz,
+        "co2_source_rate_hz": protocol.co2_source_rate_hz,
+        "flow_dp_max_source_gap_seconds": protocol.flow_dp_max_source_gap_seconds,
+        "co2_max_source_gap_seconds": protocol.co2_max_source_gap_seconds,
     }
     try:
         _validate_approved_protocol(payload)
@@ -197,7 +203,10 @@ def load_protocol(path: Path) -> Protocol:
         retention_reference_flow_lpm=float(payload["retention_reference_flow_lpm"]),
         max_aggregation_window_seconds=float(payload["max_aggregation_window_seconds"]),
         retention_reference_window_seconds=float(payload["retention_reference_window_seconds"]),
-        max_source_gap_seconds=float(payload["max_source_gap_seconds"]),
+        flow_dp_source_rate_hz=float(payload["flow_dp_source_rate_hz"]),
+        co2_source_rate_hz=float(payload["co2_source_rate_hz"]),
+        flow_dp_max_source_gap_seconds=float(payload["flow_dp_max_source_gap_seconds"]),
+        co2_max_source_gap_seconds=float(payload["co2_max_source_gap_seconds"]),
     )
     validate_approved_protocol(protocol)
     return protocol

@@ -198,8 +198,8 @@ def test_campaign_rejects_tampered_humidity_cache(changes):
     [
         (lambda item: item.timestamp_s == 60, {"window_start_s": 0.1}, "iniciar en 0"),
         (lambda item: item.timestamp_s == 3660, {"window_start_s": 61}, "continuas"),
-        (lambda item: item.timestamp_s == 60, {"window_end_s": 61, "source_sample_count": 610}, "continuas"),
-        (lambda item: item.timestamp_s == 3660, {"source_sample_count": 599}, "conteo fuente"),
+        (lambda item: item.timestamp_s == 60, {"window_end_s": 61, "flow_dp_source_sample_count": 1220, "co2_source_sample_count": 610}, "continuas"),
+        (lambda item: item.timestamp_s == 3660, {"co2_source_sample_count": 599}, "conteo CO2"),
         (lambda item: item.timestamp_s == 60, {"timestamp_s": 61}, "timestamp fuera"),
         (lambda item: item.timestamp_s == 60, {"window_end_s": 0}, "inicio < fin"),
     ],
@@ -264,7 +264,7 @@ def test_retention_reference_windows_must_be_exactly_sixty_seconds(edge):
     else:
         items = tuple(
             replace(item, window_end_s=14339, timestamp_s=14339) if item.environment_id == "ac_16" and item.timestamp_s == 14340
-            else replace(item, window_start_s=14339, source_sample_count=610) if item.environment_id == "ac_16" and item.timestamp_s == 14400
+            else replace(item, window_start_s=14339, flow_dp_source_sample_count=1220, co2_source_sample_count=610) if item.environment_id == "ac_16" and item.timestamp_s == 14400
             else item for item in items
         )
     with pytest.raises(ValueError, match="60"):
@@ -274,7 +274,23 @@ def test_retention_reference_windows_must_be_exactly_sixty_seconds(edge):
 @pytest.mark.parametrize("gap", [0.2001, -0.1, float("nan")])
 def test_campaign_rejects_invalid_or_excessive_source_gap(gap):
     items = replace_one(
-        measurements(), lambda item: item.environment_id == "ac_16", max_source_gap_s=gap
+        measurements(), lambda item: item.environment_id == "ac_16", co2_max_source_gap_s=gap
     )
-    with pytest.raises(ValueError, match="max_source_gap_s|hueco fuente"):
+    with pytest.raises(ValueError, match="co2_max_source_gap_s|hueco CO2"):
+        evaluate_campaign(items, PROTOCOL)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("flow_dp_source_sample_count", 1199, "FLOW/DP"),
+        ("co2_source_sample_count", 599, "CO2"),
+        ("flow_dp_max_source_gap_s", 0.1001, "FLOW/DP"),
+        ("co2_max_source_gap_s", 0.2001, "CO2"),
+        ("flow_dp_max_source_gap_s", float("nan"), "flow_dp_max_source_gap_s"),
+    ],
+)
+def test_campaign_validates_each_source_channel(field, value, message):
+    items = replace_one(measurements(), lambda item: item.environment_id == "ac_16", **{field: value})
+    with pytest.raises(ValueError, match=message):
         evaluate_campaign(items, PROTOCOL)

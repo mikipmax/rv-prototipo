@@ -27,7 +27,10 @@ def test_loads_approved_protocol():
     assert protocol.retention_reference_flow_lpm == 30.0
     assert protocol.max_aggregation_window_seconds == 3600.0
     assert protocol.retention_reference_window_seconds == 60.0
-    assert protocol.max_source_gap_seconds == 0.2
+    assert protocol.flow_dp_source_rate_hz == 20.0
+    assert protocol.co2_source_rate_hz == 10.0
+    assert protocol.flow_dp_max_source_gap_seconds == 0.1
+    assert protocol.co2_max_source_gap_seconds == 0.2
     assert protocol.limits == AcceptanceLimits(
         humidity_gain_mg_l=5.0,
         max_pressure_pa_at_30_lpm=100.0,
@@ -135,7 +138,10 @@ def test_rejects_non_numeric_or_boolean_flows(tmp_path, flows):
         ("retention_reference_flow_lpm", 15),
         ("max_aggregation_window_seconds", 3601),
         ("retention_reference_window_seconds", 61),
-        ("max_source_gap_seconds", 0.3),
+        ("flow_dp_source_rate_hz", 19),
+        ("co2_source_rate_hz", 9),
+        ("flow_dp_max_source_gap_seconds", 0.2),
+        ("co2_max_source_gap_seconds", 0.3),
     ],
 )
 def test_rejects_invalid_or_changed_campaign_settings(tmp_path, field, value):
@@ -165,7 +171,10 @@ def test_protocol_constructor_remains_backward_compatible():
         assert protocol.retention_reference_flow_lpm == 30.0
         assert protocol.max_aggregation_window_seconds == 3600.0
         assert protocol.retention_reference_window_seconds == 60.0
-        assert protocol.max_source_gap_seconds == 0.2
+        assert protocol.flow_dp_source_rate_hz == 20.0
+        assert protocol.co2_source_rate_hz == 10.0
+        assert protocol.flow_dp_max_source_gap_seconds == 0.1
+        assert protocol.co2_max_source_gap_seconds == 0.2
 
 
 @pytest.mark.parametrize(
@@ -178,7 +187,10 @@ def test_protocol_constructor_remains_backward_compatible():
         lambda p: replace(p, retention_reference_flow_lpm=15.0),
         lambda p: replace(p, max_aggregation_window_seconds=3601.0),
         lambda p: replace(p, retention_reference_window_seconds=61.0),
-        lambda p: replace(p, max_source_gap_seconds=0.3),
+        lambda p: replace(p, flow_dp_source_rate_hz=19.0),
+        lambda p: replace(p, co2_source_rate_hz=9.0),
+        lambda p: replace(p, flow_dp_max_source_gap_seconds=0.2),
+        lambda p: replace(p, co2_max_source_gap_seconds=0.3),
         lambda p: replace(p, environments=(replace(p.environments[0], temp_c=21.0),) + p.environments[1:]),
         lambda p: replace(p, limits=replace(p.limits, max_co2_percent=5.0)),
     ],

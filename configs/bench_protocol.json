@@ -48,5 +48,8 @@
   "retention_reference_flow_lpm": 30,
   "max_aggregation_window_seconds": 3600,
   "retention_reference_window_seconds": 60,
-  "max_source_gap_seconds": 0.2
+  "flow_dp_source_rate_hz": 20,
+  "co2_source_rate_hz": 10,
+  "flow_dp_max_source_gap_seconds": 0.1,
+  "co2_max_source_gap_seconds": 0.2
 }

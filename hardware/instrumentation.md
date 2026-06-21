@@ -59,8 +59,8 @@ Este banco y sus protocolos son exclusivamente preclínicos. Nada se prueba en h
 
 ## Agregados de campaña y trazabilidad cruda
 
-El CSV de campaña contiene agregados de los canales fuente FLOW, DP y CO2. Cada fila declara window_start_s, window_end_s y source_sample_count, además del timestamp representativo y los valores agregados. Las ventanas deben cubrir las cuatro horas de forma continua, sin huecos ni solapamientos, y el conteo debe demostrar una frecuencia fuente de al menos 10 Hz.
+El CSV de campaña conserva por agregado window_start_s, window_end_s, flow_dp_source_sample_count, co2_source_sample_count, flow_dp_max_source_gap_s y co2_max_source_gap_s, además del timestamp y los valores agregados. Las ventanas cubren cuatro horas sin huecos ni solapamientos.
 
-Los archivos crudos muestreados a 10 Hz o más se conservan junto con calibraciones, correcciones y trazabilidad del procesamiento. El gate automático verifica continuidad y conteo de los agregados; no reemplaza ni elimina la evidencia cruda necesaria para auditoría.
+FLOW y DP se adquieren a 20 Hz o más, con hueco fuente máximo de 0.1 s. CO2 se adquiere a 10 Hz o más, con hueco máximo de 0.2 s. TRH se registra a la máxima frecuencia soportada y se documenta su respuesta.
 
-Las ventanas inicial y final de retención son agregados dedicados de 60 s a 30 L/min. Las ventanas intermedias no pueden superar 3600 s. Cada agregado registra max_source_gap_s y debe cumplir un hueco máximo de 0.2 s, además del conteo mínimo a 10 Hz. Los archivos crudos se preservan íntegros para trazabilidad.
+Las ventanas inicial y final de retención son agregados dedicados de 60 s a 30 L/min; las intermedias no superan 3600 s. Los archivos crudos de todos los canales se conservan íntegros con calibraciones y procesamiento: el gate de agregados no sustituye esa trazabilidad.

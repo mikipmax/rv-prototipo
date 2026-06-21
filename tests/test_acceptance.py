@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
@@ -210,3 +211,9 @@ def test_retention_is_finite_but_not_physically_bounded(retention, passed):
     )
     assert result.passed is passed
     assert ("retention" in result.failures) is (not passed)
+
+
+def test_evaluate_sample_rejects_mutated_protocol_directly():
+    mutated = replace(PROTOCOL, limits=replace(PROTOCOL.limits, max_co2_percent=5.0))
+    with pytest.raises(ValueError, match="approved protocol changed"):
+        evaluate_sample(valid_sample(), mutated)

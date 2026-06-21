@@ -1,6 +1,7 @@
 import math
 
 from hme_bench.models import AcceptanceResult, BenchSample, Protocol
+from hme_bench.protocol import validate_approved_protocol
 
 
 NUMERIC_FIELDS = (
@@ -40,6 +41,7 @@ def _validate_sample(sample: BenchSample) -> None:
 
 
 def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult:
+    validate_approved_protocol(protocol)
     _validate_sample(sample)
 
     if sample.flow_lpm not in protocol.flows_lpm:

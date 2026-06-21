@@ -7,13 +7,13 @@ from hme_bench.acquisition import read_campaign_measurements
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_campaign.csv"
 HEADER = (
-    "timestamp_s,window_start_s,window_end_s,source_sample_count,max_source_gap_s,"
+    "timestamp_s,window_start_s,window_end_s,flow_dp_source_sample_count,co2_source_sample_count,flow_dp_max_source_gap_s,co2_max_source_gap_s,"
     "environment_id,flow_lpm,inlet_temp_c,inlet_rh_percent,"
     "inspired_temp_c,inspired_rh_percent,pressure_drop_pa,"
     "inspired_co2_percent,dead_space_ml,droplets_detected,"
     "particles_above_control"
 )
-VALID_ROW = "60,0,60,600,0.1,ac_16,30,16,25,22,60,80,0.7,40,false,false"
+VALID_ROW = "60,0,60,1200,600,0.05,0.1,ac_16,30,16,25,22,60,80,0.7,40,false,false"
 
 def test_reads_typed_campaign_measurements_and_calculates_humidity():
     measurements = read_campaign_measurements(FIXTURE)
@@ -23,8 +23,10 @@ def test_reads_typed_campaign_measurements_and_calculates_humidity():
     assert first.flow_lpm == 30.0
     assert first.window_start_s == 0.0
     assert first.window_end_s == 60.0
-    assert first.source_sample_count == 600
-    assert first.max_source_gap_s == 0.1
+    assert first.flow_dp_source_sample_count == 1200
+    assert first.co2_source_sample_count == 600
+    assert first.flow_dp_max_source_gap_s == 0.05
+    assert first.co2_max_source_gap_s == 0.1
     assert first.humidity_gain_mg_l == pytest.approx(first.inspired_humidity_mg_l - first.inlet_humidity_mg_l)
     assert first.humidity_gain_mg_l >= 5.0
     with pytest.raises(FrozenInstanceError):
@@ -74,7 +76,7 @@ def test_campaign_reader_contextualizes_malformed_csv(tmp_path):
 @pytest.mark.parametrize("count", ["36000.0", "true", "-1", ""])
 def test_campaign_reader_requires_strict_integer_source_count(tmp_path, count):
     p = tmp_path / "bad_count.csv"
-    row = VALID_ROW.replace(",600,0.1,ac_16", f",{count},0.1,ac_16")
+    row = VALID_ROW.replace(",1200,600,0.05,0.1,ac_16", f",1200,{count},0.05,0.1,ac_16")
     p.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"fila 2.*source_sample_count"):
         read_campaign_measurements(p)
@@ -83,7 +85,15 @@ def test_campaign_reader_requires_strict_integer_source_count(tmp_path, count):
 @pytest.mark.parametrize("gap", ["-0.1", "NaN", "inf"])
 def test_campaign_reader_rejects_invalid_source_gap(tmp_path, gap):
     p = tmp_path / "bad_gap.csv"
-    row = VALID_ROW.replace(",0.1,ac_16", f",{gap},ac_16")
+    row = VALID_ROW.replace(",0.05,0.1,ac_16", f",0.05,{gap},ac_16")
     p.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"fila 2.*max_source_gap_s"):
         read_campaign_measurements(p)
+
+
+def test_campaign_reader_keeps_channel_counts_distinct(tmp_path):
+    p = tmp_path / "channels.csv"
+    p.write_text(f"{HEADER}\n{VALID_ROW}\n", encoding="utf-8")
+    m = read_campaign_measurements(p)[0]
+    assert m.flow_dp_source_sample_count == 1200
+    assert m.co2_source_sample_count == 600

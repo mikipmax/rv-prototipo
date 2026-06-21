@@ -18,7 +18,7 @@ NUMERIC_FIELDS = (
     "timestamp_s", "window_start_s", "window_end_s", "flow_lpm",
     "inlet_temp_c", "inlet_rh_percent", "inspired_temp_c",
     "inspired_rh_percent", "pressure_drop_pa", "inspired_co2_percent",
-    "dead_space_ml", "max_source_gap_s", "inlet_humidity_mg_l", "inspired_humidity_mg_l",
+    "dead_space_ml", "flow_dp_max_source_gap_s", "co2_max_source_gap_s", "inlet_humidity_mg_l", "inspired_humidity_mg_l",
     "humidity_gain_mg_l",
 )
 DOMAINS = {
@@ -29,7 +29,8 @@ DOMAINS = {
     "pressure_drop_pa": (0.0, 500.0),
     "inspired_co2_percent": (0.0, 5.0),
     "dead_space_ml": (0.0, 500.0),
-    "max_source_gap_s": (0.0, float("inf")),
+    "flow_dp_max_source_gap_s": (0.0, float("inf")),
+    "co2_max_source_gap_s": (0.0, float("inf")),
 }
 TIME_TOLERANCE_S = 1e-6
 SOURCE_RATE_HZ = 10.0
@@ -64,8 +65,9 @@ def _validate_measurement(measurement: CampaignMeasurement) -> None:
         domain = DOMAINS.get(field)
         if domain is not None and not domain[0] <= value <= domain[1]:
             raise ValueError(f"{context}: {field} fuera de dominio")
-    if type(measurement.source_sample_count) is not int:
-        raise ValueError(f"{context}: source_sample_count debe ser entero")
+    for count_field in ("flow_dp_source_sample_count", "co2_source_sample_count"):
+        if type(getattr(measurement, count_field)) is not int:
+            raise ValueError(f"{context}: {count_field} debe ser entero")
     for field in ("droplets_detected", "particles_above_control"):
         if type(getattr(measurement, field)) is not bool:
             raise ValueError(f"{context}: {field} debe ser booleano")
@@ -129,9 +131,13 @@ def _validate_windows(environment_id, run_measurements, required_duration, proto
             raise ValueError(
                 f"{context}: ventana supera {protocol.max_aggregation_window_seconds:g} s"
             )
-        if measurement.max_source_gap_s > protocol.max_source_gap_seconds:
+        if measurement.flow_dp_max_source_gap_s > protocol.flow_dp_max_source_gap_seconds:
             raise ValueError(
-                f"{context}: hueco fuente supera {protocol.max_source_gap_seconds:g} s"
+                f"{context}: hueco FLOW/DP supera {protocol.flow_dp_max_source_gap_seconds:g} s"
+            )
+        if measurement.co2_max_source_gap_s > protocol.co2_max_source_gap_seconds:
+            raise ValueError(
+                f"{context}: hueco CO2 supera {protocol.co2_max_source_gap_seconds:g} s"
             )
         if not measurement.window_start_s <= measurement.timestamp_s <= measurement.window_end_s:
             raise ValueError(f"{context}: timestamp fuera de ventana")
@@ -141,9 +147,12 @@ def _validate_windows(environment_id, run_measurements, required_duration, proto
             raise ValueError(f"{environment_id}: ventanas deben ser continuas sin gap ni overlap")
         if previous_timestamp is not None and measurement.timestamp_s <= previous_timestamp:
             raise ValueError(f"{environment_id}: timestamps deben ser estrictamente crecientes")
-        minimum_count = math.ceil((measurement.window_end_s - measurement.window_start_s) * SOURCE_RATE_HZ)
-        if measurement.source_sample_count < minimum_count:
-            raise ValueError(f"{context}: conteo fuente menor que 10 Hz")
+        flow_dp_minimum = math.ceil(window_duration * protocol.flow_dp_source_rate_hz)
+        co2_minimum = math.ceil(window_duration * protocol.co2_source_rate_hz)
+        if measurement.flow_dp_source_sample_count < flow_dp_minimum:
+            raise ValueError(f"{context}: conteo FLOW/DP menor que 20 Hz")
+        if measurement.co2_source_sample_count < co2_minimum:
+            raise ValueError(f"{context}: conteo CO2 menor que 10 Hz")
         previous_end = measurement.window_end_s
         previous_timestamp = measurement.timestamp_s
     duration = run_measurements[-1].window_end_s - run_measurements[0].window_start_s
