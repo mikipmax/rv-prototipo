@@ -99,3 +99,64 @@ def test_unapproved_flow_has_clear_error():
 def test_unknown_environment_has_clear_error():
     with pytest.raises(ValueError, match="unknown environment_id: desert"):
         evaluate_sample(valid_sample(environment_id="desert"), PROTOCOL)
+
+
+def test_all_criteria_fail_in_approved_order():
+    result = evaluate_sample(
+        valid_sample(
+            environment_id="cold_6",
+            inspired_temp_c=13,
+            humidity_gain_mg_l=4,
+            pressure_drop_pa=100,
+            droplets_detected=True,
+            inspired_co2_percent=1,
+            dead_space_ml=50,
+            particles_above_control=True,
+            retained_performance_percent=79,
+        ),
+        PROTOCOL,
+    )
+
+    assert result.failures == (
+        "humidity",
+        "temperature",
+        "pressure",
+        "droplets",
+        "co2",
+        "dead_space",
+        "particles",
+        "retention",
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "flow_lpm",
+        "inspired_temp_c",
+        "humidity_gain_mg_l",
+        "pressure_drop_pa",
+        "inspired_co2_percent",
+        "dead_space_ml",
+        "retained_performance_percent",
+    ],
+)
+@pytest.mark.parametrize(
+    "invalid", [float("nan"), float("inf"), float("-inf"), True, "1", None]
+)
+def test_invalid_numeric_value_is_rejected(field, invalid):
+    with pytest.raises(ValueError, match=f"invalid numeric field: {field}"):
+        evaluate_sample(valid_sample(**{field: invalid}), PROTOCOL)
+
+
+@pytest.mark.parametrize("invalid", [None, 1, True])
+def test_environment_id_must_be_string(invalid):
+    with pytest.raises(ValueError, match="invalid environment_id"):
+        evaluate_sample(valid_sample(environment_id=invalid), PROTOCOL)
+
+
+@pytest.mark.parametrize("field", ["droplets_detected", "particles_above_control"])
+@pytest.mark.parametrize("invalid", [0, 1, "false", None])
+def test_indicators_must_be_bool(field, invalid):
+    with pytest.raises(ValueError, match=f"invalid boolean field: {field}"):
+        evaluate_sample(valid_sample(**{field: invalid}), PROTOCOL)

@@ -1,7 +1,37 @@
+import math
+
 from hme_bench.models import AcceptanceResult, BenchSample, Protocol
 
 
+NUMERIC_FIELDS = (
+    "flow_lpm",
+    "inspired_temp_c",
+    "humidity_gain_mg_l",
+    "pressure_drop_pa",
+    "inspired_co2_percent",
+    "dead_space_ml",
+    "retained_performance_percent",
+)
+BOOLEAN_FIELDS = ("droplets_detected", "particles_above_control")
+
+
+def _validate_sample(sample: BenchSample) -> None:
+    if type(sample.environment_id) is not str:
+        raise ValueError("invalid environment_id: expected str")
+
+    for field in NUMERIC_FIELDS:
+        value = getattr(sample, field)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"invalid numeric field: {field}")
+
+    for field in BOOLEAN_FIELDS:
+        if type(getattr(sample, field)) is not bool:
+            raise ValueError(f"invalid boolean field: {field}")
+
+
 def evaluate_sample(sample: BenchSample, protocol: Protocol) -> AcceptanceResult:
+    _validate_sample(sample)
+
     if sample.flow_lpm not in protocol.flows_lpm:
         raise ValueError(f"unapproved flow_lpm: {sample.flow_lpm:g}")
 
