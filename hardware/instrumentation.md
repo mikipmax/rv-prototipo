@@ -2,23 +2,30 @@
 
 ## Topología y dirección del flujo
 
-La cadena inspiratoria se monta en este orden:
+La mascarilla con su cartucho se monta y sella sobre HEAD-01. Las rutas exactas son:
 
-recinto -> TRH-IN -> FLOW (inline) -> HEAD-01/mascarilla -> DP upstream -> cartucho -> DP downstream -> TRH-MASK -> CO2 -> pulmón
+Inspiración: ambiente/recinto -> TRH-IN -> FLOW inline bidireccional -> DP-up cara externa -> cartucho integrado en mascarilla montada en HEAD-01 -> DP-down cara interna -> TRH-MASK + CO2 en zona respiratoria -> vía aérea HEAD-01 -> pulmón.
 
-FLOW-01 se instala en línea. Las dos tomas de DP-01 quedan inmediatamente antes y después del cartucho. TRH-IN-01 queda upstream del conjunto. TRH-MASK-01 y CO2-01 quedan downstream del cartucho y antes del pulmón, en una sección de medición definida cuyo diámetro, longitud y volumen se mantienen entre corridas.
+Exhalación, reversa exacta: pulmón -> vía aérea HEAD-01 -> zona respiratoria -> DP-down/cara interna -> cartucho -> DP-up/cara externa -> FLOW -> ambiente/recinto.
 
-PART-01 usa dos puertos equivalentes: upstream como control y downstream del cartucho. Ambos muestreos usan el mismo caudal, tiempo, longitud y geometría de tubing; esos valores se registran. Se ejecutan blancos por sesión.
+FLOW-01 se instala en línea y es bidireccional. DP-up y DP-down son tomas inmediatamente adyacentes a las caras externa e interna del cartucho. La convención de signo es DP = P_up - P_down: positiva durante inspiración y negativa durante exhalación. TRH-IN-01 queda upstream del conjunto; TRH-MASK-01 y CO2-01 comparten una zona respiratoria definida entre la cara interna y la vía aérea de HEAD-01. EXH-01 acondiciona el flujo generado por el pulmón antes de que ingrese a esa vía aérea durante exhalación.
 
-En inspiración la dirección es del recinto hacia el pulmón. En exhalación es inversa:
-
-pulmón -> EXH -> sección downstream -> cartucho -> HEAD-01/mascarilla -> FLOW -> recinto
-
-EXH-01 acondiciona la exhalación antes de su entrada a la mascarilla.
+PART-01 usa puertos de muestreo matched: upstream/control en la cara externa y downstream en la cara interna. Ambos puertos tienen igual geometría, diámetro, longitud de tubing, caudal y tiempo de muestreo; se registran sus IDs y valores. Se ejecutan blancos por sesión.
 
 ## Cabezal, sello y espacio muerto
 
-HEAD-01 representa la interfaz naso-oral. Antes de cada corrida se registran su ID, geometría, volumen interno, orientación, fijación, sello, puertos y configuración de montaje. Se realiza una prueba de fuga previa: la fuga debe ser <=5% del volumen inspirado por ciclo o <=5% del flujo fijado en pruebas constantes. Si excede el umbral, la corrida es inválida.
+HEAD-01 representa la interfaz naso-oral. Antes de cada corrida se registran su ID, geometría, volumen interno, orientación, fijación, sello, puertos y configuración de montaje.
+
+El leak-check se ejecuta antes de cada corrida y sin desmontar ni mover después la interfaz mascarilla-cabezal:
+
+1. Instalar una placa impermeable temporal que selle completamente cartucho y bypass. Verificar y registrar primero la fuga propia de la placa.
+2. Mediante la línea del pulmón, aplicar en la zona respiratoria una presión relativa al ambiente de -100 Pa.
+3. Estabilizar durante 10 s y después mantener y medir durante 30 s. Registrar presión zona-respiratoria versus ambiente y el caudal de compensación Q_makeup necesario en línea para sostenerla.
+4. Repetir el procedimiento a +100 Pa.
+5. Calcular por dirección: leak% = abs(Q_makeup) / 30 L/min * 100.
+6. Cada dirección debe cumplir leak% <=5%, equivalente a abs(Q_makeup) <=1.5 L/min. Si cualquiera falla, la corrida es inválida.
+7. Registrar temperatura y HR, montaje, presión media y dispersión, caudal de compensación medio y dispersión, sentido de presión e ID de la placa.
+8. Retirar la placa y colocar cartucho y bypass en el estado de ensayo sin mover el sello mascarilla-cabezal. Cualquier movimiento del sello obliga a repetir el leak-check.
 
 Para cada sensor y toma se registran posición, ID y longitud de tubing, diámetro y volumen interno. Todos los volúmenes añadidos se suman al cálculo del espacio muerto. Ninguna toma puede puentear el cartucho ni alterar la comparación entre configuraciones.
 

@@ -17,6 +17,6 @@ El flujo exhalado se acondiciona a 34 +/-1 C y 95 a 100% HR antes de regresar a 
 
 ## Cabezal y validez del montaje
 
-Todos los perfiles emplean HEAD-01, con geometría, volumen, puertos, orientación y sello registrados por corrida. Antes de iniciar se ejecuta el leak-check descrito en instrumentation.md. La fuga debe ser <=5% del volumen inspirado por ciclo o <=5% del flujo fijado; si no cumple, no se adquieren datos válidos.
+Todos los perfiles emplean HEAD-01, con geometría, volumen, puertos, orientación y sello registrados por corrida. Antes de iniciar se ejecuta íntegramente el leak-check de -100 Pa y +100 Pa definido en instrumentation.md, incluida la placa impermeable sobre cartucho y bypass, estabilización de 10 s, medición de 30 s y límite abs(Q_makeup) <=1.5 L/min por dirección. Después se retira la placa y se configura cartucho/bypass sin mover el sello mascarilla-cabezal; si el sello se mueve o el leak-check falla, no se adquieren datos válidos.
 
 Estos son perfiles de banco para caracterización preclínica del prototipo. No son instrucciones clínicas ni parámetros para uso en personas. Nada se prueba en humanos.
