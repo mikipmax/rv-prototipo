@@ -3,6 +3,7 @@ import csv
 import hashlib
 import os
 import random
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,16 +11,21 @@ from typing import Dict, Iterable, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from hme_bench.protocol import load_protocol
+from hme_bench.screening import (
+    read_screening_schedule,
+    verify_finalized_session_artifact,
+)
+
 DEFAULT_MATRIX = SCRIPT_DIR / "cartridge_matrix.csv"
 DEFAULT_OUTPUT = ROOT / "data/schedules/cartridge_screening.csv"
+DEFAULT_PROTOCOL = ROOT / "configs/bench_protocol.json"
 HEADERS = [
     "sequence_id", "stage", "sequence", "control_phase", "control_type",
     "unit_id", "variant_id", "replicate", "flow_lpm", "random_seed",
     "prior_seed", "prior_schedule_sha256",
-]
-SURVIVOR_HEADERS = [
-    "unit_id", "variant_id", "replicate", "passed", "run_valid",
-    "session_valid", "stage30_schedule_sha256",
 ]
 
 
@@ -28,10 +34,6 @@ class PriorScheduleInfo:
     seed: int
     sha256: str
     units: Dict[str, tuple]
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def load_stage30_units(matrix_path: Path) -> List[Dict[str, object]]:
@@ -46,69 +48,45 @@ def load_stage30_units(matrix_path: Path) -> List[Dict[str, object]]:
         for replicate in range(1, 4):
             units.append({
                 "unit_id": f"{row['variant_id']}-R{replicate}",
-                "variant_id": row["variant_id"],
-                "replicate": str(replicate),
+                "variant_id": row["variant_id"], "replicate": str(replicate),
             })
     return units
 
 
 def validate_prior_schedule(path: Path) -> PriorScheduleInfo:
-    digest = _sha256(path)
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames != HEADERS:
-            raise ValueError("prior schedule has invalid exact headers")
-        rows = list(reader)
-    if not rows:
-        raise ValueError("prior schedule is empty")
-    if {row["stage"] for row in rows} != {"30"}:
-        raise ValueError("prior schedule must contain only stage 30 rows")
-    seeds = {row["random_seed"] for row in rows}
-    if len(seeds) != 1:
-        raise ValueError("prior schedule must contain one random seed")
-    try:
-        seed = int(next(iter(seeds)))
-    except ValueError as error:
-        raise ValueError("prior schedule seed must be an integer") from error
-    if any(row["prior_seed"] or row["prior_schedule_sha256"] for row in rows):
-        raise ValueError("stage 30 prior schedule fields must be empty")
-    if [row["sequence"] for row in rows] != [str(index) for index in range(1, len(rows) + 1)]:
-        raise ValueError("prior schedule sequence is invalid")
-    if len({row["sequence_id"] for row in rows}) != len(rows):
-        raise ValueError("prior schedule sequence IDs must be unique")
-    units = {}
-    for row in rows:
+    entries = read_screening_schedule(path)
+    if entries[0].stage != 30:
+        raise ValueError("prior schedule must be verified stage30")
+    units = {
+        item.unit_id: (item.variant_id, item.replicate)
+        for item in entries if item.unit_id
+    }
+    return PriorScheduleInfo(
+        seed=entries[0].random_seed,
+        sha256=entries[0].schedule_sha256,
+        units=units,
+    )
+
+
+def load_verified_survivors(
+    finalized_path: Path, prior_path: Path, protocol
+) -> List[Dict[str, object]]:
+    finalized = verify_finalized_session_artifact(
+        finalized_path, prior_path, protocol
+    )
+    if finalized.stage != 30:
+        raise ValueError("stage30 finalized artifact required")
+    promoted = []
+    for row in finalized.records:
         if not row["unit_id"]:
             continue
-        if row["unit_id"] in units:
-            raise ValueError("prior schedule unit IDs must be unique")
-        units[row["unit_id"]] = (row["variant_id"], row["replicate"])
-    return PriorScheduleInfo(seed=seed, sha256=digest, units=units)
-
-
-def load_survivors(path: Path, prior: PriorScheduleInfo) -> List[Dict[str, object]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames != SURVIVOR_HEADERS:
-            raise ValueError("survivors CSV has invalid exact headers")
-        rows = list(reader)
-    promoted = []
-    for row_number, row in enumerate(rows, start=2):
-        for field in ("passed", "run_valid", "session_valid"):
-            if row[field] not in {"true", "false"}:
-                raise ValueError(f"survivors row {row_number} {field} must be exact true/false")
-        if row["stage30_schedule_sha256"] != prior.sha256:
-            raise ValueError("survivor stage30 schedule SHA-256 mismatch")
-        expected = prior.units.get(row["unit_id"])
-        if expected != (row["variant_id"], row["replicate"]):
-            raise ValueError("survivor unit is not bound to prior stage30 schedule")
-        if all(row[field] == "true" for field in ("passed", "run_valid", "session_valid")):
+        if row["passed"] == "true" and row["session_valid"] == "true":
             promoted.append({
                 "unit_id": row["unit_id"], "variant_id": row["variant_id"],
                 "replicate": row["replicate"],
             })
-    if len({row["unit_id"] for row in promoted}) != len(promoted):
-        raise ValueError("promoted survivor unit IDs must be unique")
+    if len({item["unit_id"] for item in promoted}) != len(promoted):
+        raise ValueError("verified finalized artifact has duplicate units")
     return promoted
 
 
@@ -126,11 +104,11 @@ def build_schedule(
     if stage not in (30, 60):
         raise ValueError("stage must be 30 or 60")
     if stage == 60 and prior_schedule is None:
-        raise ValueError("validated prior_schedule artifact is required for stage 60")
+        raise ValueError("verified prior schedule artifact required for stage60")
     if stage == 60 and seed == prior_schedule.seed:
-        raise ValueError("stage 60 seed must be different from prior schedule seed")
+        raise ValueError("stage60 seed must differ from prior schedule seed")
     if stage == 30 and prior_schedule is not None:
-        raise ValueError("prior_schedule is not accepted for stage 30")
+        raise ValueError("prior schedule not accepted for stage30")
     randomized = [dict(unit) for unit in units]
     random.Random(seed).shuffle(randomized)
     rows = [_control("pre", "blank"), _control("pre", "commercial")]
@@ -146,7 +124,9 @@ def build_schedule(
             "sequence": str(sequence), "flow_lpm": str(stage),
             "random_seed": str(seed),
             "prior_seed": "" if prior_schedule is None else str(prior_schedule.seed),
-            "prior_schedule_sha256": "" if prior_schedule is None else prior_schedule.sha256,
+            "prior_schedule_sha256": (
+                "" if prior_schedule is None else prior_schedule.sha256
+            ),
         })
     return rows
 
@@ -175,33 +155,35 @@ def write_schedule(destination: Path, rows: Iterable[Dict[str, object]]) -> None
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate staged cartridge screening schedule")
+    parser = argparse.ArgumentParser(description="Generate replay-bound screening schedule")
     parser.add_argument("--stage", required=True, type=int, choices=(30, 60))
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--matrix", type=Path, default=DEFAULT_MATRIX)
-    parser.add_argument("--survivors", type=Path)
     parser.add_argument("--prior-schedule", type=Path)
+    parser.add_argument("--stage30-finalized", type=Path)
+    parser.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
-    if args.stage == 30:
-        if args.survivors is not None or args.prior_schedule is not None:
-            parser.error("--survivors/--prior-schedule are only valid for stage 60")
-        units = load_stage30_units(args.matrix)
-        prior = None
-    else:
-        if args.survivors is None:
-            parser.error("--survivors is required for stage 60")
-        if args.prior_schedule is None:
-            parser.error("--prior-schedule is required for stage 60")
-        try:
+    try:
+        if args.stage == 30:
+            if args.prior_schedule is not None or args.stage30_finalized is not None:
+                parser.error("prior/finalized options are only valid for stage60")
+            units = load_stage30_units(args.matrix)
+            prior = None
+        else:
+            if args.prior_schedule is None:
+                parser.error("--prior-schedule is required for stage60")
+            if args.stage30_finalized is None:
+                parser.error("--stage30-finalized is required for stage60")
+            protocol = load_protocol(args.protocol)
             prior = validate_prior_schedule(args.prior_schedule)
-            units = load_survivors(args.survivors, prior)
-            rows = build_schedule(args.stage, args.seed, units, prior)
-        except ValueError as error:
-            parser.error(str(error))
+            units = load_verified_survivors(
+                args.stage30_finalized, args.prior_schedule, protocol
+            )
+        rows = build_schedule(args.stage, args.seed, units, prior)
         write_schedule(args.output, rows)
-        return
-    write_schedule(args.output, build_schedule(args.stage, args.seed, units, prior))
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

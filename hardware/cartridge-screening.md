@@ -1,33 +1,44 @@
-# Cribado corto de cartuchos HME
+# Cribado corto HME: protocolo replayable
 
-> **PENDIENTE DE ENSAYO FÍSICO.** Solo banco instrumentado. Sin uso humano ni datos simulados.
+> **PENDIENTE DE ENSAYO FÍSICO.** Solo banco instrumentado. Sin uso humano, resultados simulados ni afirmaciones clínicas.
 
-## Agenda y promoción ligadas por SHA-256
+## Agenda congelada
 
-Etapa 30 L/min, 12 variantes x tres unidades = **36 cartuchos físicos**:
+Stage30 genera 12 variantes x tres unidades = **36 cartuchos físicos**:
 
     python experiments/generate_screening_schedule.py --stage 30 --seed 20260621 --output data/schedules/stage30.csv
 
-Cada etapa inicia blank+commercial, intercala commercial tras cada bloque de hasta 12 unidades y termina blank+commercial. Todos los sequence_id son únicos.
+La agenda empieza con blank+commercial, intercala commercial cada bloque de hasta 12 unidades y termina blank+commercial. Stage30 exige exactamente 36 IDs únicos, flujo30 y campos prior vacíos. Stage60 usa flujo60, permite cero supervivientes y exige prior_seed/prior_schedule_sha256 constantes.
 
-Etapa 60 L/min exige artefacto stage30, no un número escrito manualmente:
+## Bundle obligatorio por entrada
 
-    python experiments/generate_screening_schedule.py --stage 60 --seed 20260622 --prior-schedule data/schedules/stage30.csv --survivors data/derived/stage30_survivors.csv --output data/schedules/stage60.csv
+Cada sequence_id, incluidos controles, necesita un ScreeningRunInput con:
 
-El CSV de supervivientes exige exactamente: unit_id, variant_id, replicate, passed, run_valid, session_valid y stage30_schedule_sha256. Los tres booleanos solo admiten true/false exactos; únicamente tres true promueven. El hash debe coincidir con el artefacto stage30 actual. Modificarlo, omitir columnas, inventar unidades o reutilizar la semilla se rechaza. Stage60 registra prior_seed y prior_schedule_sha256. Cero supervivientes produce solo controles pre/post.
+- raw CSV calibrado de 20 min y su SHA-256;
+- evidencia no vacía de calibración y su SHA-256;
+- evidencia no vacía de leak-check y su SHA-256;
+- ScreeningRunContext con run/session/sequence, identidad, hashes y flags true.
 
-## Contexto obligatorio de cada raw
+finalize_screening_session reabre todos esos archivos. No acepta ScreeningRunResult ni observaciones de control construidas por caller. Rechaza entradas faltantes, extra, duplicadas, IDs o flujo distintos de agenda, hashes alterados y run_id repetido.
 
-ScreeningRunContext enlaza run_id, session_id, unidad, variante, réplica, sequence_id, SHA-256 de agenda y raw, calibration_valid y leak_check_valid. evaluate_screening_csv calcula el hash real del archivo y rechaza discrepancia. Calibración o leak-check falsos/no booleanos impiden evaluar.
+Cada raw cubre exactamente t=0..1200 s, frontera exacta en120, ventanas contiguas <=60 s, FLOW/DP >=20 Hz, CO₂ >=10 Hz, gaps <=0.1/0.2 s, ac_16 16±0.5 °C/RH20–30 y valores físicos válidos. Los primeros120 s excluyen transitorios numéricos; gotas/partículas siempre fallan.
 
-Cada raw conserva ventanas contiguas de máximo 60 s, exactamente desde t=0 hasta t=1200 s, con frontera exacta en 120 s. Exige FLOW/DP >=20 Hz, CO₂ >=10 Hz, gaps <=0.1/0.2 s, timestamps ordenados, caches de humedad recalculables, ac_16 real 16 ±0.5 °C/RH20–30 y un único caudal 30 o 60.
+## Criterios y controles derivados
 
-Los primeros 120 s excluyen transitorios numéricos, pero gotas/partículas siempre fallan. De 120 a 1200 se aplica peor caso, nunca promedio.
+Unidades: humedad >=5 mg/L, temperatura >=20 °C, CO₂ <1 %, espacio muerto <50 mL, sin gotas/partículas y presión <100 Pa a30 o <200 Pa a60. Se usa peor ventana; nunca un promedio que oculte fallo.
 
-## Criterios y controles
+Los controles se evalúan desde sus raw. Blank no necesita cumplir ganancia de humedad de candidato. Gotas/partículas o raw inválido fallan. La deriva contra pre debe ser <=0.5 mg/L humedad, <=0.5 °C, <=0.1 puntos CO₂ y <=5 Pa a30 o <=10 Pa a60. Sesión inválida impide PASS.
 
-A 30 L/min: **20 min**, humedad >=5 mg/L, temperatura >=20 °C, presión <**100 Pa**, CO₂ <1 %, espacio muerto <50 mL y sin gotas/partículas. Solo supervivientes repiten a 60 L/min con presión <**200 Pa** y demás puertas iguales. Las **tres réplicas** deben pasar ambos caudales.
+## Artefacto finalizado y promoción
 
-validate_session_controls deriva los controles exactos desde la agenda y exige una observación por sequence_id, tipo y fase; no acepta conteos elegidos por caller. tested_unit_ids debe coincidir exactamente con unidades agendadas. Deriva provisional: humedad/temperatura <=0.5, CO₂ <=0.1 puntos, presión <=5 Pa a 30 o <=10 Pa a 60. Control inválido, faltante, extra, duplicado, gotas o partículas invalida sesión.
+    write_finalized_session("data/derived/stage30-finalized.csv", finalized)
 
-finalize_screening_session es la única salida: liga agenda, contextos, resultados y controles por SHA-256/session_id/sequence_id, y recién entonces deriva passed y discard_reasons. data/templates/cartridge_results.csv está vacío; hashes, IDs, flags de calibración/fuga y decisión son outputs, nunca entradas manuales.
+El CSV usa HME_SCREENING_FINALIZED_V1 e incluye agenda, semillas, sequence, raw, evidencias, hashes, IDs, peor caso y decisiones derivadas. verify_finalized_session_artifact no confía en sus booleanos: reconstruye inputs, reabre archivos, repite todo y compara registros exactos.
+
+Stage60 solo se genera desde ese replay:
+
+    python experiments/generate_screening_schedule.py --stage 60 --seed 20260622 --prior-schedule data/schedules/stage30.csv --stage30-finalized data/derived/stage30-finalized.csv --output data/schedules/stage60.csv
+
+Solo unidades con passed=true y session_valid=true derivados son promovidas. Cambiar agenda, artefacto, raw o evidencias invalida el replay. Esto no es firma criptográfica: es trazabilidad por hashes y recomputación; los archivos deben custodiarse fuera de edición.
+
+data/templates/cartridge_results.csv contiene únicamente el schema del artefacto, sin filas ni PASS inventados.
