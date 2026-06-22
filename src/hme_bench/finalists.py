@@ -22,8 +22,8 @@ from hme_bench.screening import (
     verify_finalized_session_artifact,
 )
 
-SELECTION_SCHEMA = "HME_FINALIST_SELECTION_V1"
-FINAL_SCHEMA = "HME_FINALIST_RESULT_V1"
+SELECTION_SCHEMA = "HME_FINALIST_SELECTION_V2"
+FINAL_SCHEMA = "HME_FINALIST_RESULT_V2"
 TIE_ORDER = ("cold_6", "ac_16", "ac_22")
 ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL_CONFIG = ROOT / "configs/bench_protocol.json"
@@ -99,6 +99,32 @@ class SpotEvaluation:
 
 
 @dataclass(frozen=True)
+class AttemptRecord:
+    attempt_id: int
+    input: FinalistRunInput
+    context_digest: str
+    structurally_valid: bool
+    outcome: str
+    failures: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AttemptDecision:
+    unit_id: str
+    replicate: int
+    environment_id: str
+    selected_attempt_id: int
+    attempts: Tuple[AttemptRecord, ...]
+
+
+@dataclass(frozen=True)
+class _AttemptResolution:
+    selected_input: FinalistRunInput
+    result: object
+    decision: AttemptDecision
+
+
+@dataclass(frozen=True)
 class FinalistSelection:
     variant_id: str
     status: str
@@ -106,6 +132,7 @@ class FinalistSelection:
     environment_minima: Tuple[Tuple[str, float], ...]
     evaluations: Tuple[SpotEvaluation, ...]
     inputs: Tuple[FinalistRunInput, ...]
+    attempt_history: Tuple[AttemptDecision, ...]
     eligibility: ScreeningEligibilityInput
 
 
@@ -148,6 +175,7 @@ class FinalVariantResult:
     selection_artifact: Path
     runs: Tuple[EnvironmentRunResult, ...]
     inputs: Tuple[FinalistRunInput, ...]
+    attempt_history: Tuple[AttemptDecision, ...]
     checkpoints: Tuple[CheckpointSummary, ...]
     canonical_raw_digests: Tuple[Tuple[str, str], ...]
     custody_summaries: Tuple["CustodySummary", ...]
@@ -310,6 +338,12 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
         reader = csv.DictReader(handle, strict=True)
         if tuple(reader.fieldnames or ()) != RAW_HEADERS[expected_channel]:
             raise ValueError("raw channel header mismatch")
+        allowed_gap = {
+            "flow_dp": 0.1,
+            "co2": 0.2,
+            "trh": 2 / rate,
+            "droplets_particles": 60.1,
+        }[expected_channel]
         windows = [{"count": 0, "first": None, "last": None, "gap": 0.0, "sums": {}, "max": {}, "any": {}, "special": {}} for _ in range(int(duration_s // 60))]
         previous = None
         for row in reader:
@@ -320,10 +354,12 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
                 raise ValueError("raw timestamp outside declared duration")
             if previous is not None and timestamp <= previous:
                 raise ValueError("raw timestamps must be strictly increasing")
+            global_gap = 0.0 if previous is None else timestamp - previous
+            if global_gap > allowed_gap + 1e-9:
+                raise ValueError(f"raw {expected_channel} timestamp gap exceeds limit")
             index = int(timestamp // 60)
             window = windows[index]
-            if window["last"] is not None:
-                window["gap"] = max(window["gap"], timestamp - window["last"])
+            window["gap"] = max(window["gap"], global_gap)
             window["first"] = timestamp if window["first"] is None else window["first"]
             window["last"] = timestamp
             window["count"] += 1
@@ -376,7 +412,6 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
                 )
             previous = timestamp
     minimum = math.ceil(rate * 60 - 1e-9)
-    allowed_gap = {"flow_dp": 0.1, "co2": 0.2, "trh": 2 / rate, "droplets_particles": 60.1}[expected_channel]
     summaries = []
     for index, window in enumerate(windows):
         start, end = index * 60.0, (index + 1) * 60.0
@@ -631,6 +666,30 @@ def _authorized_repeat(second):
     )
 
 
+def _attempt_record(item, result=None, error=None):
+    context_payload = json.dumps(
+        _context_dict(item.context), sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    if error is not None:
+        valid = False
+        outcome = "STRUCTURALLY_INVALID"
+        failures = (str(error),)
+    else:
+        valid = True
+        decision_result = result.run if isinstance(result, _LongReplay) else result
+        outcome = "PASSED" if decision_result.passed else "FAILED"
+        failures = tuple(decision_result.failures)
+    return AttemptRecord(
+        attempt_id=item.context.attempt_id,
+        input=item,
+        context_digest=hashlib.sha256(context_payload).hexdigest(),
+        structurally_valid=valid,
+        outcome=outcome,
+        failures=failures,
+    )
+
+
 def _resolve_attempts(inputs, evaluator, protocol):
     if type(inputs) is not tuple or not inputs:
         raise ValueError("non-empty tuple of FinalistRunInput required")
@@ -645,18 +704,46 @@ def _resolve_attempts(inputs, evaluator, protocol):
         attempts.sort(key=lambda item: item.context.attempt_id)
         if len(attempts) > 2 or attempts[0].context.attempt_id != 1:
             raise ValueError("logical run requires attempt 1 and at most attempt 2")
+        records = []
         try:
             first_result = evaluator(attempts[0], protocol)
         except (ValueError, OSError, csv.Error) as first_error:  # noqa: F821
-            if len(attempts) != 2 or attempts[1].context.attempt_id != 2:
-                raise ValueError(f"structurally invalid attempt without authorized repeat: {key}: {first_error}") from first_error
-            _verify_context(attempts[1].context, attempts[1].context.kind)
-            _authorized_repeat(attempts[1])
-            resolved.append((attempts[1], evaluator(attempts[1], protocol)))
+            records.append(_attempt_record(attempts[0], error=first_error))
         else:
+            records.append(_attempt_record(attempts[0], result=first_result))
+
+        second_result = None
+        if len(attempts) == 2:
+            if attempts[1].context.attempt_id != 2:
+                raise ValueError("logical run attempt 2 identity invalid")
+            try:
+                _verify_context(attempts[1].context, attempts[1].context.kind)
+                _authorized_repeat(attempts[1])
+                second_result = evaluator(attempts[1], protocol)
+            except (ValueError, OSError, csv.Error) as second_error:
+                records.append(_attempt_record(attempts[1], error=second_error))
+                raise ValueError(
+                    f"authorized repeat is structurally invalid: {key}: {second_error}"
+                ) from second_error
+            records.append(_attempt_record(attempts[1], result=second_result))
+
+        if records[0].structurally_valid:
             if len(attempts) != 1:
                 raise ValueError("cherry-pick forbidden: attempt 1 was structurally valid")
-            resolved.append((attempts[0], first_result))
+            selected_input, selected_result = attempts[0], first_result
+        else:
+            if len(attempts) != 2:
+                first_error = records[0].failures[0]
+                raise ValueError(
+                    f"structurally invalid attempt without authorized repeat: {key}: {first_error}"
+                )
+            selected_input, selected_result = attempts[1], second_result
+        decision = AttemptDecision(
+            unit_id=key[0], replicate=key[1], environment_id=key[2],
+            selected_attempt_id=selected_input.context.attempt_id,
+            attempts=tuple(records),
+        )
+        resolved.append(_AttemptResolution(selected_input, selected_result, decision))
     return tuple(resolved)
 
 
@@ -692,6 +779,60 @@ def _identity_records(inputs):
         "aggregate_raw_path": str(Path(item.context.raw_path).resolve()),
         "aggregate_raw_sha256": item.context.raw_sha256.lower(),
     } for item in inputs]
+
+
+def _attempt_record_payload(record):
+    context = _context_dict(record.input.context)
+    evidence_hashes = {
+        key: value.lower() if isinstance(value, str) else value
+        for key, value in context.items()
+        if key.endswith("_sha256")
+    }
+    return {
+        "attempt_id": record.attempt_id,
+        "context": context,
+        "context_digest": record.context_digest,
+        "input_identity": _identity_records((record.input,))[0],
+        "evidence_hashes": evidence_hashes,
+        "structurally_valid": record.structurally_valid,
+        "outcome": record.outcome,
+        "failures": list(record.failures),
+        "repeat_reason": record.input.context.repeat_reason,
+        "repeat_authorization": {
+            "path": (
+                str(record.input.context.repeat_authorization_evidence_path.resolve())
+                if record.input.context.repeat_authorization_evidence_path is not None
+                else None
+            ),
+            "sha256": record.input.context.repeat_authorization_evidence_sha256.lower(),
+        },
+    }
+
+
+def _attempt_history_payload(history):
+    return [{
+        "unit_id": decision.unit_id,
+        "replicate": decision.replicate,
+        "environment_id": decision.environment_id,
+        "selected_attempt_id": decision.selected_attempt_id,
+        "attempts": [
+            _attempt_record_payload(record) for record in decision.attempts
+        ],
+    } for decision in history]
+
+
+def _inputs_from_attempt_history_payload(payload):
+    if type(payload) is not list or not payload:
+        raise ValueError("attempt_history is mandatory")
+    inputs = []
+    for decision in payload:
+        if type(decision) is not dict or type(decision.get("attempts")) is not list:
+            raise ValueError("attempt_history decision invalid")
+        for record in decision["attempts"]:
+            if type(record) is not dict or type(record.get("context")) is not dict:
+                raise ValueError("attempt_history record invalid")
+            inputs.append(FinalistRunInput(_context_from_dict(record["context"])))
+    return tuple(inputs)
 
 
 def _verify_eligibility(eligibility, protocol, variant_id):
@@ -730,7 +871,11 @@ def select_worst_environment(spot_inputs, protocol, eligibility):
     if len(preliminary_variants) != 1:
         raise ValueError("one variant required")
     eligible_units = _verify_eligibility(eligibility, protocol, next(iter(preliminary_variants)))
-    resolved = _resolve_attempts(spot_inputs, _evaluate_spot, protocol)
+    resolutions = _resolve_attempts(spot_inputs, _evaluate_spot, protocol)
+    resolved = tuple(
+        (resolution.selected_input, resolution.result)
+        for resolution in resolutions
+    )
     _validate_independent_inputs(resolved, long_run=False)
     if len(resolved) != 9:
         raise ValueError("exactly 3 replicates x 3 environments required")
@@ -767,6 +912,7 @@ def select_worst_environment(spot_inputs, protocol, eligibility):
         environment_id=worst, environment_minima=minima,
         evaluations=evaluations,
         inputs=tuple(item for item, _ in resolved),
+        attempt_history=tuple(resolution.decision for resolution in resolutions),
         eligibility=eligibility,
     )
 
@@ -819,6 +965,7 @@ def _selection_payload(selection):
         "evaluations": [{**asdict(item), "failures": list(item.failures)} for item in selection.evaluations],
         "inputs": [_context_dict(item.context) for item in selection.inputs],
         "input_identities": _identity_records(selection.inputs),
+        "attempt_history": _attempt_history_payload(selection.attempt_history),
         "eligibility": _eligibility_dict(selection.eligibility),
     }
 
@@ -849,7 +996,7 @@ def verify_selection_artifact(path, protocol):
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if payload.get("schema_version") != SELECTION_SCHEMA:
         raise ValueError("selection schema invalid")
-    inputs = tuple(FinalistRunInput(_context_from_dict(item)) for item in payload.get("inputs", ()))
+    inputs = _inputs_from_attempt_history_payload(payload.get("attempt_history"))
     replayed = select_worst_environment(
         inputs, protocol, _eligibility_from_dict(payload.get("eligibility", {}))
     )
@@ -863,7 +1010,11 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
     selection = verify_selection_artifact(selection_path, protocol)
     if selection.status != "APTA PARA ENSAYO LARGO" or selection.environment_id is None:
         raise ValueError("discarded characterization cannot enter long test")
-    resolved = _resolve_attempts(long_inputs, _evaluate_long, protocol)
+    resolutions = _resolve_attempts(long_inputs, _evaluate_long, protocol)
+    resolved = tuple(
+        (resolution.selected_input, resolution.result)
+        for resolution in resolutions
+    )
     _validate_independent_inputs(resolved, long_run=True)
     if len(resolved) != 3:
         raise ValueError("exactly three four-hour runs required")
@@ -895,6 +1046,7 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
         status="APROBADA PARA INTEGRACIÓN" if passed else "DESCARTADA",
         selection_artifact=selection_path, runs=runs,
         inputs=tuple(item for item, _ in resolved),
+        attempt_history=tuple(resolution.decision for resolution in resolutions),
         checkpoints=tuple(checkpoints),
         canonical_raw_digests=tuple(
             (item.context.run_id, replay.canonical_digest) for item, replay in resolved
@@ -913,6 +1065,7 @@ def _final_payload(result):
         "runs": [asdict(run) for run in result.runs],
         "inputs": [_context_dict(item.context) for item in result.inputs],
         "input_identities": _identity_records(result.inputs),
+        "attempt_history": _attempt_history_payload(result.attempt_history),
         "checkpoints": [asdict(item) for item in result.checkpoints],
         "canonical_raw_digests": [list(item) for item in result.canonical_raw_digests],
         "custody_summaries": [asdict(item) for item in result.custody_summaries],
@@ -929,7 +1082,7 @@ def verify_final_artifact(path, protocol):
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if payload.get("schema_version") != FINAL_SCHEMA:
         raise ValueError("final schema invalid")
-    inputs = tuple(FinalistRunInput(_context_from_dict(item)) for item in payload.get("inputs", ()))
+    inputs = _inputs_from_attempt_history_payload(payload.get("attempt_history"))
     replayed = finalize_variant(payload["selection_artifact"], inputs, protocol)
     if json.loads(json.dumps(_final_payload(replayed), ensure_ascii=False)) != payload:
         raise ValueError("final artifact semantic mismatch after replay")

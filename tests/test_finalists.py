@@ -41,6 +41,36 @@ def short_flow_raw(path):
             writer.writerow((f"{index / 20:.2f}", "30", "20"))
 
 
+def two_window_raw(path, channel, rate, first_window, second_window):
+    headers = {
+        "flow_dp": ("timestamp_s", "flow_lpm", "pressure_drop_pa"),
+        "co2": ("timestamp_s", "inspired_co2_percent"),
+        "trh": ("timestamp_s", "inlet_temp_c", "inlet_rh_percent", "inspired_temp_c", "inspired_rh_percent"),
+        "droplets_particles": ("timestamp_s", "droplets_detected", "particles_above_control"),
+    }[channel]
+    defaults = {
+        "flow_dp": ("30", "20"),
+        "co2": ("0.5",),
+        "trh": ("16", "25", "22", "60"),
+        "droplets_particles": ("false", "false"),
+    }[channel]
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        handle.write(
+            f"# schema=HME_RAW_V1,channel={channel},run_id=RUN-1,"
+            f"sample_rate_hz={rate!r},duration_s=120\n"
+        )
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(headers)
+        for timestamp in (*first_window, *second_window):
+            writer.writerow((f"{timestamp:.9f}", *defaults))
+
+
+def evenly_spaced(start, end, count):
+    if count == 1:
+        return (start,)
+    return tuple(start + (end - start) * index / (count - 1) for index in range(count))
+
+
 def mutate_gzip_rows(path, field, value, count=1):
     with gzip.open(path, "rt", encoding="utf-8", newline="") as handle:
         metadata = handle.readline()
@@ -63,6 +93,53 @@ def test_raw_parser_streams_valid_gzip_and_summarizes_one_window(tmp_path):
     assert len(result) == 1
     assert result[0].sample_count == 1200
     assert dict(result[0].values)["max_pressure_drop_pa"] == 20
+
+
+@pytest.mark.parametrize(
+    "channel,rate,last_first,first_second,count",
+    [
+        ("flow_dp", 20, 59.9, 60.1, 1200),
+        ("co2", 10, 59.8, 60.2, 600),
+        ("trh", 1, 58.9, 61.1, 60),
+        ("droplets_particles", 1 / 60, 0.0, 60.2, 1),
+    ],
+)
+def test_raw_parser_rejects_gap_across_minute_boundary(
+    tmp_path, channel, rate, last_first, first_second, count
+):
+    path = tmp_path / f"{channel}.csv.gz"
+    two_window_raw(
+        path,
+        channel,
+        rate,
+        evenly_spaced(0.0, last_first, count),
+        evenly_spaced(first_second, 119.95 if count > 1 else first_second, count),
+    )
+    with pytest.raises(ValueError, match="timestamp gap exceeds limit"):
+        parse_raw_channel(path, channel, "RUN-1", duration_s=120)
+
+
+@pytest.mark.parametrize(
+    "channel,rate,last_first,first_second,count",
+    [
+        ("flow_dp", 20, 59.95, 60.05, 1200),
+        ("co2", 10, 59.9, 60.1, 600),
+        ("trh", 1, 59.0, 61.0, 60),
+        ("droplets_particles", 1 / 60, 0.0, 60.1, 1),
+    ],
+)
+def test_raw_parser_accepts_exact_global_gap_limit(
+    tmp_path, channel, rate, last_first, first_second, count
+):
+    path = tmp_path / f"{channel}.csv.gz"
+    two_window_raw(
+        path,
+        channel,
+        rate,
+        evenly_spaced(0.0, last_first, count),
+        evenly_spaced(first_second, 119.95 if count > 1 else first_second, count),
+    )
+    assert len(parse_raw_channel(path, channel, "RUN-1", duration_s=120)) == 2
 
 
 @pytest.mark.parametrize("mutation", [
@@ -345,6 +422,78 @@ def test_repeat_cannot_cherry_pick_acceptance_failure(tmp_path):
         select_worst_environment(tuple(inputs + [second]), PROTOCOL, eligibility(tmp_path))
 
 
+def test_selection_artifact_preserves_and_replays_every_attempt(tmp_path):
+    inputs = list(spot_inputs(tmp_path))
+    first = inputs[0]
+    first.context.raw_path.write_text("not,a,valid,campaign\n", encoding="utf-8")
+    inputs[0] = FinalistRunInput(replace(
+        first.context, raw_sha256=digest(first.context.raw_path)
+    ))
+    second_raw = tmp_path / "repeat-valid.csv"
+    spot_raw(second_raw, first.context.environment_id, 70)
+    second_context = context(
+        tmp_path, second_raw, first.context.unit_id, first.context.replicate,
+        first.context.environment_id,
+    )
+    second = FinalistRunInput(replace(
+        second_context,
+        attempt_id=2,
+        repeat_reason="power_loss",
+        repeat_authorization_evidence_path=second_context.study_manifest_path,
+        repeat_authorization_evidence_sha256=second_context.study_manifest_sha256,
+    ))
+
+    selection = select_worst_environment(
+        tuple(inputs + [second]), PROTOCOL, eligibility(tmp_path)
+    )
+    decision = next(
+        item for item in selection.attempt_history
+        if item.unit_id == first.context.unit_id
+        and item.environment_id == first.context.environment_id
+    )
+    assert decision.selected_attempt_id == 2
+    assert [item.attempt_id for item in decision.attempts] == [1, 2]
+    assert decision.attempts[0].structurally_valid is False
+    assert decision.attempts[1].structurally_valid is True
+    assert next(
+        item for item in selection.inputs
+        if item.context.unit_id == first.context.unit_id
+        and item.context.environment_id == first.context.environment_id
+    ).context.attempt_id == 2
+
+    artifact = tmp_path / "selection-with-repeat.json"
+    write_selection_artifact(artifact, selection)
+    payload = json.loads(artifact.read_text(encoding="utf-8"))
+    recorded = next(
+        item for item in payload["attempt_history"]
+        if item["unit_id"] == first.context.unit_id
+        and item["environment_id"] == first.context.environment_id
+    )
+    assert recorded["selected_attempt_id"] == 2
+    assert [item["attempt_id"] for item in recorded["attempts"]] == [1, 2]
+    assert recorded["attempts"][0]["context"]["raw_sha256"] == digest(
+        first.context.raw_path
+    )
+    assert verify_selection_artifact(artifact, PROTOCOL) == selection
+
+    recorded["attempts"][0]["outcome"] = "FORGED"
+    artifact.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="semantic mismatch"):
+        verify_selection_artifact(artifact, PROTOCOL)
+
+    write_selection_artifact(artifact, selection)
+    payload = json.loads(artifact.read_text(encoding="utf-8"))
+    recorded = next(
+        item for item in payload["attempt_history"]
+        if item["unit_id"] == first.context.unit_id
+        and item["environment_id"] == first.context.environment_id
+    )
+    recorded["attempts"].pop(0)
+    artifact.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        verify_selection_artifact(artifact, PROTOCOL)
+
+
 def test_final_artifact_and_report_require_replay(tmp_path):
     # Long raw fixture already contains exact 4 h windows for all environments.
     selection = select_worst_environment(spot_inputs(tmp_path), PROTOCOL, eligibility(tmp_path))
@@ -430,10 +579,43 @@ def test_final_artifact_and_report_require_replay(tmp_path):
         _evaluate_long(FinalistRunInput(replace(
             first_input.context, dead_space_evidence_sha256="0" * 64
         )), PROTOCOL)
+    invalid_first = FinalistRunInput(replace(
+        first_input.context, raw_sha256="0" * 64
+    ))
+    authorized_second = FinalistRunInput(replace(
+        first_input.context,
+        attempt_id=2,
+        repeat_reason="power_loss",
+        repeat_authorization_evidence_path=first_input.context.study_manifest_path,
+        repeat_authorization_evidence_sha256=first_input.context.study_manifest_sha256,
+    ))
+    repeated_final = finalize_variant(
+        selection_path,
+        (invalid_first, authorized_second, *long_inputs[1:]),
+        PROTOCOL,
+    )
+    repeated_decision = next(
+        item for item in repeated_final.attempt_history
+        if item.unit_id == first_input.context.unit_id
+    )
+    assert repeated_decision.selected_attempt_id == 2
+    assert [item.attempt_id for item in repeated_decision.attempts] == [1, 2]
     artifact = tmp_path / "final.json"
     report = tmp_path / "report.md"
-    write_final_artifact(artifact, final)
-    assert verify_final_artifact(artifact, PROTOCOL).status == final.status
+    write_final_artifact(artifact, repeated_final)
+    assert verify_final_artifact(artifact, PROTOCOL).status == repeated_final.status
+    payload = json.loads(artifact.read_text(encoding="utf-8"))
+    recorded = next(
+        item for item in payload["attempt_history"]
+        if item["unit_id"] == first_input.context.unit_id
+    )
+    assert recorded["selected_attempt_id"] == 2
+    assert [item["attempt_id"] for item in recorded["attempts"]] == [1, 2]
+    recorded["attempts"].pop(0)
+    artifact.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        verify_final_artifact(artifact, PROTOCOL)
+    write_final_artifact(artifact, repeated_final)
     write_final_report(report, artifact, PROTOCOL)
     assert "APROBADA PARA INTEGRACIÓN" in report.read_text(encoding="utf-8")
     long_inputs[0].context.trh_raw_path.write_text("tampered", encoding="utf-8")
