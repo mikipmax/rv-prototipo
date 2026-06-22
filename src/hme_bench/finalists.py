@@ -12,7 +12,10 @@ from typing import Optional, Tuple
 from hme_bench.acquisition import read_campaign_measurements
 from hme_bench.campaign import evaluate_environment_run
 from hme_bench.models import EnvironmentRunResult, Protocol
-from hme_bench.screening import ScreeningRunContext, evaluate_characterization_csv
+from hme_bench.screening import (
+    ScreeningRunContext, evaluate_characterization_csv,
+    verify_finalized_session_artifact,
+)
 
 SELECTION_SCHEMA = "HME_FINALIST_SELECTION_V1"
 FINAL_SCHEMA = "HME_FINALIST_RESULT_V1"
@@ -45,6 +48,26 @@ class FinalistRunContext:
     repeat_reason: str = ""
     repeat_authorization_evidence_path: Optional[Path] = None
     repeat_authorization_evidence_sha256: str = ""
+    flow_dp_raw_path: Optional[Path] = None
+    flow_dp_raw_sha256: str = ""
+    co2_raw_path: Optional[Path] = None
+    co2_raw_sha256: str = ""
+    trh_raw_path: Optional[Path] = None
+    trh_raw_sha256: str = ""
+    droplet_particle_evidence_path: Optional[Path] = None
+    droplet_particle_evidence_sha256: str = ""
+
+
+@dataclass(frozen=True)
+class ScreeningEligibilityInput:
+    stage30_artifact_path: Path
+    stage30_artifact_sha256: str
+    stage30_schedule_path: Path
+    stage30_schedule_sha256: str
+    stage60_artifact_path: Path
+    stage60_artifact_sha256: str
+    stage60_schedule_path: Path
+    stage60_schedule_sha256: str
 
 
 @dataclass(frozen=True)
@@ -72,6 +95,18 @@ class FinalistSelection:
     environment_minima: Tuple[Tuple[str, float], ...]
     evaluations: Tuple[SpotEvaluation, ...]
     inputs: Tuple[FinalistRunInput, ...]
+    eligibility: ScreeningEligibilityInput
+
+
+@dataclass(frozen=True)
+class CheckpointSummary:
+    run_id: str
+    timepoint_min: int
+    window_start_s: float
+    window_end_s: float
+    humidity_gain_mg_l: float
+    pressure_drop_pa: float
+    inspired_co2_percent: float
 
 
 @dataclass(frozen=True)
@@ -82,6 +117,7 @@ class FinalVariantResult:
     selection_artifact: Path
     runs: Tuple[EnvironmentRunResult, ...]
     inputs: Tuple[FinalistRunInput, ...]
+    checkpoints: Tuple[CheckpointSummary, ...]
 
 
 def _sha256(path):
@@ -127,6 +163,18 @@ def _verify_context(context, expected_kind):
     _verify_file(PROTOCOL_CONFIG, context.protocol_config_sha256, "protocol config")
     if context.attempt_id == 1 and (context.repeat_reason or context.repeat_authorization_evidence_path or context.repeat_authorization_evidence_sha256):
         raise ValueError("attempt 1 cannot contain repeat authorization")
+    if expected_kind == "four_hour":
+        channel_fields = (
+            (context.flow_dp_raw_path, context.flow_dp_raw_sha256, "FLOW/DP raw"),
+            (context.co2_raw_path, context.co2_raw_sha256, "CO2 raw"),
+            (context.trh_raw_path, context.trh_raw_sha256, "TRH raw"),
+            (context.droplet_particle_evidence_path, context.droplet_particle_evidence_sha256, "droplet/particle"),
+        )
+        paths = [Path(path).resolve() for path, _, _ in channel_fields if path is not None]
+        if len(paths) != 4 or len(set(paths)) != 4 or Path(context.raw_path).resolve() in paths:
+            raise ValueError("four-hour raw/evidence files must be present, distinct, and separate from aggregate CSV")
+        for path, expected, label in channel_fields:
+            _verify_file(path, expected, label)
 
 
 def _screening_context(context):
@@ -148,16 +196,21 @@ def _evaluate_spot(item, protocol):
     context = item.context
     _verify_context(context, "spot")
     return evaluate_characterization_csv(
-        context.raw_path, protocol, _screening_context(context), context.environment_id
+        context.raw_path, protocol, _screening_context(context), context.environment_id,
+        required_flow_lpm=30,
     )
 
 
 def _evaluate_long(item, protocol):
     context = item.context
     _verify_context(context, "four_hour")
-    return evaluate_environment_run(
-        read_campaign_measurements(context.raw_path), protocol, context.environment_id
-    )
+    measurements = read_campaign_measurements(context.raw_path)
+    if len(measurements) != 240:
+        raise ValueError("four-hour aggregate must contain exactly 240 one-minute windows")
+    for index, measurement in enumerate(measurements):
+        if measurement.window_start_s != index * 60 or measurement.window_end_s != (index + 1) * 60:
+            raise ValueError("four-hour aggregate requires exact contiguous 60 s windows")
+    return evaluate_environment_run(measurements, protocol, context.environment_id)
 
 
 def _authorized_repeat(second):
@@ -205,8 +258,42 @@ def _resolve_attempts(inputs, evaluator, protocol):
     return tuple(resolved)
 
 
-def select_worst_environment(spot_inputs, protocol):
+def _verify_eligibility(eligibility, protocol, variant_id):
+    if type(eligibility) is not ScreeningEligibilityInput:
+        raise ValueError("ScreeningEligibilityInput is mandatory")
+    bundles = (
+        (30, eligibility.stage30_artifact_path, eligibility.stage30_artifact_sha256,
+         eligibility.stage30_schedule_path, eligibility.stage30_schedule_sha256),
+        (60, eligibility.stage60_artifact_path, eligibility.stage60_artifact_sha256,
+         eligibility.stage60_schedule_path, eligibility.stage60_schedule_sha256),
+    )
+    stage_units = []
+    for stage, artifact, artifact_hash, schedule, schedule_hash in bundles:
+        _verify_file(artifact, artifact_hash, f"stage{stage} finalized artifact")
+        _verify_file(schedule, schedule_hash, f"stage{stage} schedule")
+        verified = verify_finalized_session_artifact(artifact, schedule, protocol)
+        if verified.stage != stage or not verified.session_valid:
+            raise ValueError(f"stage{stage} eligibility session invalid")
+        rows = [row for row in verified.records if row["variant_id"] == variant_id]
+        identities = {(row["unit_id"], int(row["replicate"])) for row in rows}
+        if len(rows) != 3 or len(identities) != 3 or {replicate for _, replicate in identities} != {1, 2, 3}:
+            raise ValueError(f"stage{stage} requires exactly three distinct eligible units")
+        if any(row["passed"] != "true" or row["session_valid"] != "true" for row in rows):
+            raise ValueError(f"stage{stage} eligibility contains failed unit")
+        stage_units.append(identities)
+    if stage_units[0] != stage_units[1]:
+        raise ValueError("stage30/stage60 eligible units do not match")
+    return stage_units[0]
+
+
+def select_worst_environment(spot_inputs, protocol, eligibility):
     """Replay exactly 3 units x 3 environments and freeze conservative worst case."""
+    if type(spot_inputs) is not tuple or not spot_inputs:
+        raise ValueError("non-empty tuple of spot inputs required")
+    preliminary_variants = {item.context.variant_id for item in spot_inputs if type(item) is FinalistRunInput}
+    if len(preliminary_variants) != 1:
+        raise ValueError("one variant required")
+    eligible_units = _verify_eligibility(eligibility, protocol, next(iter(preliminary_variants)))
     resolved = _resolve_attempts(spot_inputs, _evaluate_spot, protocol)
     if len(resolved) != 9:
         raise ValueError("exactly 3 replicates x 3 environments required")
@@ -216,6 +303,8 @@ def select_worst_environment(spot_inputs, protocol):
     replicates = {context.replicate for context in contexts}
     if len(variants) != 1 or len(units) != 3 or replicates != {1, 2, 3}:
         raise ValueError("exactly three distinct unit IDs and replicates required")
+    if {(context.unit_id, context.replicate) for context in contexts} != eligible_units:
+        raise ValueError("spot unit IDs must exactly match stage30/stage60 eligibility")
     # Do not depend on lexical unit order: each replicate maps to one unit.
     identity = {(c.replicate, c.unit_id) for c in contexts}
     if len(identity) != 3 or any(sum(c.replicate == r and c.environment_id == e for c in contexts) != 1 for r in replicates for e in TIE_ORDER):
@@ -241,6 +330,7 @@ def select_worst_environment(spot_inputs, protocol):
         environment_id=worst, environment_minima=minima,
         evaluations=evaluations,
         inputs=tuple(item for item, _ in resolved),
+        eligibility=eligibility,
     )
 
 
@@ -258,10 +348,27 @@ def _context_from_dict(data):
         "raw_path", "calibration_evidence_path", "leak_evidence_path",
         "controls_evidence_path", "study_manifest_path",
         "repeat_authorization_evidence_path",
+        "flow_dp_raw_path", "co2_raw_path", "trh_raw_path",
+        "droplet_particle_evidence_path",
     ):
         if values.get(field) is not None:
             values[field] = Path(values[field])
     return FinalistRunContext(**values)
+
+
+def _eligibility_dict(eligibility):
+    return {key: str(value.resolve()) if isinstance(value, Path) else value
+            for key, value in asdict(eligibility).items()}
+
+
+def _eligibility_from_dict(data):
+    values = dict(data)
+    for field in (
+        "stage30_artifact_path", "stage30_schedule_path",
+        "stage60_artifact_path", "stage60_schedule_path",
+    ):
+        values[field] = Path(values[field])
+    return ScreeningEligibilityInput(**values)
 
 
 def _selection_payload(selection):
@@ -272,6 +379,7 @@ def _selection_payload(selection):
         "environment_minima": [list(item) for item in selection.environment_minima],
         "evaluations": [{**asdict(item), "failures": list(item.failures)} for item in selection.evaluations],
         "inputs": [_context_dict(item.context) for item in selection.inputs],
+        "eligibility": _eligibility_dict(selection.eligibility),
     }
 
 
@@ -302,7 +410,9 @@ def verify_selection_artifact(path, protocol):
     if payload.get("schema_version") != SELECTION_SCHEMA:
         raise ValueError("selection schema invalid")
     inputs = tuple(FinalistRunInput(_context_from_dict(item)) for item in payload.get("inputs", ()))
-    replayed = select_worst_environment(inputs, protocol)
+    replayed = select_worst_environment(
+        inputs, protocol, _eligibility_from_dict(payload.get("eligibility", {}))
+    )
     if _selection_payload(replayed) != payload:
         raise ValueError("selection artifact semantic mismatch after replay")
     return replayed
@@ -324,22 +434,40 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
     if any(context.variant_id != selection.variant_id or context.environment_id != selection.environment_id for context in contexts):
         raise ValueError("long run variant/environment mismatch")
     runs = tuple(result for _, result in resolved)
+    checkpoints = []
+    for item, _ in resolved:
+        measurements = read_campaign_measurements(item.context.raw_path)
+        for minute in range(0, 241, 30):
+            index = 0 if minute == 0 else minute - 1
+            measurement = measurements[index]
+            checkpoints.append(CheckpointSummary(
+                run_id=item.context.run_id, timepoint_min=minute,
+                window_start_s=measurement.window_start_s,
+                window_end_s=measurement.window_end_s,
+                humidity_gain_mg_l=measurement.humidity_gain_mg_l,
+                pressure_drop_pa=measurement.pressure_drop_pa,
+                inspired_co2_percent=measurement.inspired_co2_percent,
+            ))
     passed = all(run.passed and run.retained_performance_percent >= protocol.limits.min_retained_performance_percent for run in runs)
     return FinalVariantResult(
         variant_id=selection.variant_id, environment_id=selection.environment_id,
         status="APROBADA PARA INTEGRACIÓN" if passed else "DESCARTADA",
         selection_artifact=selection_path, runs=runs,
         inputs=tuple(item for item, _ in resolved),
+        checkpoints=tuple(checkpoints),
     )
 
 
 def _final_payload(result):
+    selection_payload = json.loads(result.selection_artifact.read_text(encoding="utf-8"))
     return {
         "schema_version": FINAL_SCHEMA, "variant_id": result.variant_id,
         "environment_id": result.environment_id, "status": result.status,
         "selection_artifact": str(result.selection_artifact.resolve()),
+        "eligibility": selection_payload["eligibility"],
         "runs": [asdict(run) for run in result.runs],
         "inputs": [_context_dict(item.context) for item in result.inputs],
+        "checkpoints": [asdict(item) for item in result.checkpoints],
     }
 
 

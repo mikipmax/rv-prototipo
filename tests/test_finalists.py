@@ -7,12 +7,17 @@ import pytest
 
 from hme_bench.acquisition import CAMPAIGN_HEADERS
 from hme_bench.finalists import (
-    FinalistRunContext, FinalistRunInput, finalize_variant,
+    FinalistRunContext, FinalistRunInput, ScreeningEligibilityInput, finalize_variant,
     select_worst_environment, verify_final_artifact,
     verify_selection_artifact, write_final_artifact, write_final_report,
     write_selection_artifact,
 )
 from hme_bench.protocol import load_protocol
+from hme_bench.screening import (
+    ScreeningRunContext, ScreeningRunInput, finalize_screening_session,
+    read_screening_schedule, write_finalized_session,
+)
+from experiments import generate_screening_schedule as scheduler
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = ROOT / "configs/bench_protocol.json"
@@ -55,10 +60,76 @@ def spot_raw(path, environment_id, gain_rh=60):
             })
 
 
+def screening_raw(path, flow, control_type=""):
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CAMPAIGN_HEADERS, lineterminator="\n")
+        writer.writeheader()
+        for start in range(0, 1200, 60):
+            inspired_temp, inspired_rh = ((16, 25) if control_type == "blank" else (22, 60))
+            writer.writerow({
+                "timestamp_s": start + 60, "window_start_s": start,
+                "window_end_s": start + 60, "flow_dp_source_sample_count": 1200,
+                "co2_source_sample_count": 600, "flow_dp_max_source_gap_s": .05,
+                "co2_max_source_gap_s": .1, "environment_id": "ac_16",
+                "flow_lpm": flow, "inlet_temp_c": 16, "inlet_rh_percent": 25,
+                "inspired_temp_c": inspired_temp, "inspired_rh_percent": inspired_rh,
+                "pressure_drop_pa": 20, "inspired_co2_percent": .5,
+                "dead_space_ml": 40, "droplets_detected": "false",
+                "particles_above_control": "false",
+            })
+
+
+def screening_inputs(tmp_path, schedule):
+    calibration, leak, _, _ = evidence(tmp_path)
+    result = []
+    for entry in read_screening_schedule(schedule):
+        raw = tmp_path / f"elig-{entry.sequence_id}.csv"
+        screening_raw(raw, entry.flow_lpm, entry.control_type)
+        context = ScreeningRunContext(
+            run_id=f"ELIG-{entry.sequence_id}", session_id=f"STAGE-{entry.stage}",
+            unit_id=entry.unit_id, variant_id=entry.variant_id,
+            replicate=int(entry.replicate) if entry.replicate else 0,
+            schedule_sequence=entry.sequence_id, schedule_sha256=entry.schedule_sha256,
+            raw_sha256=digest(raw), calibration_valid=True, leak_check_valid=True,
+            calibration_evidence_path=calibration,
+            calibration_evidence_sha256=digest(calibration),
+            leak_evidence_path=leak, leak_evidence_sha256=digest(leak),
+        )
+        result.append(ScreeningRunInput(entry.sequence_id, raw, context))
+    return tuple(result)
+
+
+def eligibility(tmp_path):
+    matrix = ROOT / "experiments/cartridge_matrix.csv"
+    schedule30 = tmp_path / "stage30.csv"
+    scheduler.write_schedule(schedule30, scheduler.build_schedule(30, 7, scheduler.load_stage30_units(matrix)))
+    final30 = finalize_screening_session(schedule30, screening_inputs(tmp_path, schedule30), PROTOCOL)
+    artifact30 = tmp_path / "stage30-finalized.csv"
+    write_finalized_session(artifact30, final30)
+    units = [item for item in scheduler.load_stage30_units(matrix) if item["variant_id"] == "V01"]
+    prior = scheduler.PriorScheduleInfo(seed=7, sha256=digest(schedule30), units={})
+    schedule60 = tmp_path / "stage60.csv"
+    scheduler.write_schedule(schedule60, scheduler.build_schedule(60, 8, units, prior))
+    final60 = finalize_screening_session(schedule60, screening_inputs(tmp_path, schedule60), PROTOCOL)
+    artifact60 = tmp_path / "stage60-finalized.csv"
+    write_finalized_session(artifact60, final60)
+    return ScreeningEligibilityInput(
+        artifact30, digest(artifact30), schedule30, digest(schedule30),
+        artifact60, digest(artifact60), schedule60, digest(schedule60),
+    )
+
+
 def context(tmp_path, raw, unit, replicate, environment, kind="spot"):
     calibration, leak, controls, manifest = evidence(tmp_path)
+    extra = {}
+    if kind == "four_hour":
+        for channel in ("flow_dp", "co2", "trh", "droplet_particle"):
+            path = tmp_path / f"{raw.stem}-{channel}.raw"
+            path.write_text(f"run={raw.stem}; channel={channel}; duration_s=14400\n", encoding="utf-8")
+            extra[f"{channel}_raw_path" if channel != "droplet_particle" else "droplet_particle_evidence_path"] = path
+            extra[f"{channel}_raw_sha256" if channel != "droplet_particle" else "droplet_particle_evidence_sha256"] = digest(path)
     return FinalistRunContext(
-        run_id=f"{kind}-{unit}-{environment}", unit_id=unit, variant_id="V1",
+        run_id=f"{kind}-{unit}-{environment}", unit_id=unit, variant_id="V01",
         replicate=replicate, environment_id=environment, attempt_id=1, kind=kind,
         raw_path=raw, raw_sha256=digest(raw),
         calibration_evidence_path=calibration,
@@ -67,6 +138,7 @@ def context(tmp_path, raw, unit, replicate, environment, kind="spot"):
         controls_evidence_path=controls, controls_evidence_sha256=digest(controls),
         study_manifest_path=manifest, study_manifest_sha256=digest(manifest),
         protocol_config_sha256=digest(PROTOCOL_PATH), git_commit="a" * 40,
+        **extra,
     )
 
 
@@ -76,12 +148,12 @@ def spot_inputs(tmp_path, same=False):
         for environment in ("ac_22", "ac_16", "cold_6"):
             raw = tmp_path / f"{replicate}-{environment}.csv"
             spot_raw(raw, environment, 60 if same else {"ac_22": 65, "ac_16": 60, "cold_6": 55}[environment])
-            inputs.append(FinalistRunInput(context(tmp_path, raw, f"U{replicate}", replicate, environment)))
+            inputs.append(FinalistRunInput(context(tmp_path, raw, f"V01-R{replicate}", replicate, environment)))
     return tuple(inputs)
 
 
 def test_worst_environment_selection_is_replayed_and_tie_is_conservative(tmp_path):
-    selection = select_worst_environment(spot_inputs(tmp_path, same=True), PROTOCOL)
+    selection = select_worst_environment(spot_inputs(tmp_path, same=True), PROTOCOL, eligibility(tmp_path))
     assert selection.status == "APTA PARA ENSAYO LARGO"
     assert selection.environment_id == "cold_6"
     artifact = tmp_path / "selection.json"
@@ -90,7 +162,7 @@ def test_worst_environment_selection_is_replayed_and_tie_is_conservative(tmp_pat
 
 
 def test_selection_reopens_raw_and_detects_tampering(tmp_path):
-    selection = select_worst_environment(spot_inputs(tmp_path), PROTOCOL)
+    selection = select_worst_environment(spot_inputs(tmp_path), PROTOCOL, eligibility(tmp_path))
     artifact = tmp_path / "selection.json"
     write_selection_artifact(artifact, selection)
     selection.inputs[0].context.raw_path.write_text("tampered", encoding="utf-8")
@@ -98,11 +170,37 @@ def test_selection_reopens_raw_and_detects_tampering(tmp_path):
         verify_selection_artifact(artifact, PROTOCOL)
 
 
+def test_eligibility_artifact_tampering_blocks_characterization(tmp_path):
+    eligible = eligibility(tmp_path)
+    eligible.stage30_artifact_path.write_text(
+        eligible.stage30_artifact_path.read_text(encoding="utf-8") + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="stage30.*SHA-256"):
+        select_worst_environment(spot_inputs(tmp_path), PROTOCOL, eligible)
+
+
+def test_finalist_spot_gate_rejects_all_sixty_lpm(tmp_path):
+    inputs = list(spot_inputs(tmp_path))
+    for index, item in enumerate(inputs):
+        raw = item.context.raw_path
+        rows = list(csv.DictReader(raw.open(newline="", encoding="utf-8")))
+        with raw.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=CAMPAIGN_HEADERS, lineterminator="\n")
+            writer.writeheader()
+            for row in rows:
+                row["flow_lpm"] = "60"
+                writer.writerow(row)
+        inputs[index] = FinalistRunInput(replace(item.context, raw_sha256=digest(raw)))
+    with pytest.raises(ValueError, match="30 L/min"):
+        select_worst_environment(tuple(inputs), PROTOCOL, eligibility(tmp_path))
+
+
 def test_requires_three_distinct_units_and_replicates(tmp_path):
     inputs = list(spot_inputs(tmp_path))
     inputs[3] = FinalistRunInput(replace(inputs[3].context, unit_id="U1"))
     with pytest.raises(ValueError, match="three distinct"):
-        select_worst_environment(tuple(inputs), PROTOCOL)
+        select_worst_environment(tuple(inputs), PROTOCOL, eligibility(tmp_path))
 
 
 def test_failing_spot_discards_variant(tmp_path):
@@ -111,7 +209,7 @@ def test_failing_spot_discards_variant(tmp_path):
     text = failed.read_text(encoding="utf-8").replace(",20,0.5,40,", ",100,0.5,40,")
     failed.write_text(text, encoding="utf-8")
     inputs[0] = FinalistRunInput(replace(inputs[0].context, raw_sha256=digest(failed)))
-    result = select_worst_environment(tuple(inputs), PROTOCOL)
+    result = select_worst_environment(tuple(inputs), PROTOCOL, eligibility(tmp_path))
     assert result.status == "DESCARTADA"
     assert result.environment_id is None
 
@@ -128,31 +226,51 @@ def test_repeat_cannot_cherry_pick_acceptance_failure(tmp_path):
         repeat_authorization_evidence_sha256=first.context.study_manifest_sha256,
     ))
     with pytest.raises(ValueError, match="cherry-pick"):
-        select_worst_environment(tuple(inputs + [second]), PROTOCOL)
+        select_worst_environment(tuple(inputs + [second]), PROTOCOL, eligibility(tmp_path))
 
 
 def test_final_artifact_and_report_require_replay(tmp_path):
     # Long raw fixture already contains exact 4 h windows for all environments.
-    selection = select_worst_environment(spot_inputs(tmp_path), PROTOCOL)
+    selection = select_worst_environment(spot_inputs(tmp_path), PROTOCOL, eligibility(tmp_path))
     selection_path = tmp_path / "selection.json"
     write_selection_artifact(selection_path, selection)
     source = ROOT / "tests/fixtures/sample_campaign.csv"
     rows = list(csv.DictReader(source.open(newline="", encoding="utf-8")))
+    base = next(row for row in rows if row["environment_id"] == selection.environment_id)
     long_inputs = []
     for replicate in (1, 2, 3):
         raw = tmp_path / f"long-{replicate}.csv"
         with raw.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=CAMPAIGN_HEADERS, lineterminator="\n")
             writer.writeheader()
-            writer.writerows(row for row in rows if row["environment_id"] == selection.environment_id)
+            generated = []
+            for index in range(240):
+                row = dict(base)
+                row.update({
+                    "timestamp_s": str((index + 1) * 60),
+                    "window_start_s": str(index * 60),
+                    "window_end_s": str((index + 1) * 60),
+                    "flow_dp_source_sample_count": "1200",
+                    "co2_source_sample_count": "600",
+                    "flow_lpm": "15" if index == 1 else "60" if index == 2 else "30",
+                })
+                generated.append(row)
+            writer.writerows(generated)
         long_inputs.append(FinalistRunInput(context(
-            tmp_path, raw, f"U{replicate}", replicate, selection.environment_id, "four_hour"
+            tmp_path, raw, f"V01-R{replicate}", replicate, selection.environment_id, "four_hour"
         )))
     final = finalize_variant(selection_path, tuple(long_inputs), PROTOCOL)
     assert final.status == "APROBADA PARA INTEGRACIÓN"
+    assert len(final.checkpoints) == 27
+    first = [item for item in final.checkpoints if item.run_id == long_inputs[0].context.run_id]
+    assert (first[0].window_start_s, first[0].window_end_s) == (0, 60)
+    assert (first[-1].window_start_s, first[-1].window_end_s) == (14340, 14400)
     artifact = tmp_path / "final.json"
     report = tmp_path / "report.md"
     write_final_artifact(artifact, final)
     assert verify_final_artifact(artifact, PROTOCOL).status == final.status
     write_final_report(report, artifact, PROTOCOL)
     assert "APROBADA PARA INTEGRACIÓN" in report.read_text(encoding="utf-8")
+    long_inputs[0].context.trh_raw_path.write_text("tampered", encoding="utf-8")
+    with pytest.raises(ValueError, match="TRH raw SHA-256"):
+        verify_final_artifact(artifact, PROTOCOL)

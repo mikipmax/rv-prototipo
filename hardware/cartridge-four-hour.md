@@ -6,13 +6,13 @@ Versión normativa: `cartridge-four-hour-v1`.
 
 ## Puerta de elegibilidad
 
-Una variante entra a esta fase solo cuando sus tres unidades (`R1`, `R2` y `R3`) son réplicas físicas independientes y aparecen como aprobadas en artefactos `stage30` y `stage60` finalizados. Ambos artefactos, sus agendas y todos los archivos referenciados deben abrirse y validarse con `verify_finalized_session_artifact`; un valor `passed` copiado a mano no constituye evidencia. El replay debe reconstruir exactamente los resultados y confirmar `session_valid=true` y `passed=true` para las tres réplicas independientes en ambas etapas. Si falta un archivo, no coincide un SHA-256 o el replay falla, la variante no es elegible.
+Una variante entra a esta fase solo cuando sus tres unidades (`R1`, `R2` y `R3`) son réplicas físicas independientes y aparecen como aprobadas en artefactos `stage30` y `stage60` finalizados. Ambos artefactos, sus agendas, sus SHA-256 y todos los archivos referenciados deben abrirse y validarse con `verify_finalized_session_artifact`; un valor `passed` copiado a mano no constituye evidencia. El replay debe reconstruir exactamente los resultados y confirmar `session_valid=true` y `passed=true` para las mismas tres réplicas independientes en ambas etapas. Si falta un archivo, no coincide un SHA-256 o el replay falla, la variante no es elegible.
 
 Antes de fabricar o ensayar, congelar en un manifiesto: versión de protocolo, commit Git, IDs de variante/unidad, lote y orientación del medio, geometría, masa seca inicial, agenda, semilla, bloque, instrumentos, calibraciones y controles. Preservar manifiesto y SHA-256.
 
 ## Caracterización puntual previa
 
-Cada réplica elegible se caracteriza en `ac_22`, `ac_16` y `cold_6`, usando los flujos y perfiles respiratorios aprobados en el Plan 01. El control ambiental actual se mide durante cada punto; no se sustituye por el setpoint nominal. Aleatorizar el orden dentro de bloques y registrar bloque, secuencia, control, calibración, puesta a cero y prueba de fugas. Una sesión inválida no produce PASS.
+Cada réplica elegible se caracteriza en `ac_22`, `ac_16` y `cold_6` exactamente a **30 L/min**, usando los perfiles respiratorios aprobados en el Plan 01. El control ambiental actual se mide durante cada punto; no se sustituye por el setpoint nominal. Aleatorizar el orden dentro de bloques y registrar bloque, secuencia, control, calibración, puesta a cero y prueba de fugas. Una sesión inválida no produce PASS.
 
 En cada ambiente y réplica se aplican, sin promediar fallos, todos estos límites:
 
@@ -31,7 +31,7 @@ El peor ambiente de una variante se congela **antes** del ensayo largo. Para cad
 
 Ensayar cada variante finalista con tres réplicas independientes durante cuatro horas, todas en el mismo peor ambiente predefinido. Ejecutar por bloques aleatorizados con controles intercalados; congelar antes del inicio la agenda y su hash. Documentar calibración, cero y fugas antes y después, condiciones ambientales reales y cualquier desviación. No hay sujetos humanos.
 
-Conservar señales crudas continuas y sus SHA-256: FLOW/DP a 20 Hz, CO₂ a 10 Hz y temperatura/humedad (TRH) a la máxima frecuencia soportada y calibrada por el instrumento. No reducir ni reemplazar los datos crudos con el CSV resumen. Generar resúmenes descriptivos en los timepoints 0, 30, 60, 90, 120, 150, 180, 210 y 240 minutos. Estos timepoints no definen ni desplazan las ventanas normativas y no se centran fuera del rango adquirido. Cada resumen referencia las rutas y hashes de sus señales crudas, evidencia y agenda.
+Conservar archivos separados, no vacíos y con SHA-256 para señales crudas continuas: FLOW/DP a 20 Hz, CO₂ a 10 Hz y temperatura/humedad (TRH) a la máxima frecuencia soportada y calibrada por el instrumento. Conservar además evidencia separada de gotas/partículas. La custodia de TRH registra instrumento, calibración, canal, ID de corrida y duración. El CSV agregado de 240 ventanas consecutivas de 60 s es un **derivado verificado**; no es señal cruda y nunca puede compartir ruta con FLOW/DP, CO₂, TRH ni evidencia visual. Generar resúmenes descriptivos en los timepoints 0, 30, 60, 90, 120, 150, 180, 210 y 240 minutos. Estos timepoints no definen ni desplazan las ventanas normativas y no se centran fuera del rango adquirido. Cada resumen referencia las rutas y hashes de sus señales crudas, evidencia y agenda.
 
 Registrar masa antes y después. Puede registrarse cada 30 minutos únicamente si el procedimiento congelado permite hacerlo sin romper el sello ni alterar el circuito. Si exige desmontaje, no realizar pesajes intermedios: justificarlo y conservar solo masa pre/post. Nunca abrir el conjunto para completar una celda.
 

@@ -237,7 +237,7 @@ def _validate_windows(measurements, protocol):
         raise ValueError("screening must end exactly 1200 s")
 
 
-def _evaluate_measurements(measurements, protocol, context, candidate, environment_id="ac_16"):
+def _evaluate_measurements(measurements, protocol, context, candidate, environment_id="ac_16", required_flow_lpm=None):
     validate_approved_protocol(protocol)
     _validate_context(context)
     if type(measurements) is not tuple or not measurements:
@@ -259,6 +259,8 @@ def _evaluate_measurements(measurements, protocol, context, candidate, environme
         targets.append(target)
     if len(set(targets)) != 1:
         raise ValueError("one target flow required")
+    if required_flow_lpm is not None and targets[0] != required_flow_lpm:
+        raise ValueError(f"characterization flow must be {required_flow_lpm:g} L/min")
     _validate_windows(measurements, protocol)
 
     failures, analysis = [], []
@@ -309,21 +311,23 @@ def evaluate_screening_csv(path, protocol, context):
     )
 
 
-def evaluate_characterization_run(measurements, protocol, context, environment_id):
+def evaluate_characterization_run(measurements, protocol, context, environment_id, required_flow_lpm=None):
     """Evaluate a traceable 20-minute spot characterization in one cold/dry environment."""
     return _evaluate_measurements(
-        measurements, protocol, context, candidate=True, environment_id=environment_id
+        measurements, protocol, context, candidate=True, environment_id=environment_id,
+        required_flow_lpm=required_flow_lpm,
     )
 
 
-def evaluate_characterization_csv(path, protocol, context, environment_id):
+def evaluate_characterization_csv(path, protocol, context, environment_id, required_flow_lpm=None):
     """Hash-check and replay a spot-characterization CSV."""
     _validate_context(context)
     actual = _sha256(path)
     if actual.lower() != context.raw_sha256.lower():
         raise ValueError("raw SHA-256 mismatch")
     return evaluate_characterization_run(
-        read_campaign_measurements(Path(path)), protocol, context, environment_id
+        read_campaign_measurements(Path(path)), protocol, context, environment_id,
+        required_flow_lpm=required_flow_lpm,
     )
 
 
