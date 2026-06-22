@@ -2,6 +2,8 @@
 
 import hashlib
 import csv
+import gzip
+import math
 import json
 import os
 import tempfile
@@ -12,6 +14,7 @@ from typing import Optional, Tuple
 from hme_bench.acquisition import read_campaign_measurements
 from hme_bench.campaign import evaluate_environment_run
 from hme_bench.models import EnvironmentRunResult, Protocol
+from hme_bench.psychrometrics import absolute_humidity_mg_l
 from hme_bench.screening import (
     ScreeningRunContext, evaluate_characterization_csv,
     verify_finalized_session_artifact,
@@ -110,6 +113,26 @@ class CheckpointSummary:
 
 
 @dataclass(frozen=True)
+class RawWindowSummary:
+    channel: str
+    window_start_s: float
+    window_end_s: float
+    sample_count: int
+    max_gap_s: float
+    values: Tuple[Tuple[str, object], ...]
+
+
+RAW_SCHEMA = "HME_RAW_V1"
+RAW_HEADERS = {
+    "flow_dp": ("timestamp_s", "flow_lpm", "pressure_drop_pa"),
+    "co2": ("timestamp_s", "inspired_co2_percent"),
+    "trh": ("timestamp_s", "inlet_temp_c", "inlet_rh_percent", "inspired_temp_c", "inspired_rh_percent"),
+    "droplets_particles": ("timestamp_s", "droplets_detected", "particles_above_control"),
+}
+RAW_FIXED_RATES = {"flow_dp": 20.0, "co2": 10.0}
+
+
+@dataclass(frozen=True)
 class FinalVariantResult:
     variant_id: str
     environment_id: str
@@ -134,6 +157,117 @@ def _verify_file(path, expected, label):
         raise ValueError(f"{label} evidence missing or empty")
     if not _is_hash(expected) or _sha256(path).lower() != expected.lower():
         raise ValueError(f"{label} SHA-256 mismatch")
+
+
+def _open_raw_text(path):
+    path = Path(path)
+    if path.suffix.lower() == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8", newline="")
+    return path.open("r", encoding="utf-8", newline="")
+
+
+def _raw_number(value, field):
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"raw {field} must be numeric") from error
+    if not math.isfinite(number):
+        raise ValueError(f"raw {field} must be finite")
+    return number
+
+
+def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400):
+    """Stream and validate one HME_RAW_V1 channel; return per-minute summaries."""
+    if expected_channel not in RAW_HEADERS:
+        raise ValueError("unknown raw channel")
+    with _open_raw_text(path) as handle:
+        metadata_line = handle.readline().rstrip("\r\n")
+        if not metadata_line.startswith("# "):
+            raise ValueError("raw metadata line missing")
+        metadata = {}
+        for part in metadata_line[2:].split(","):
+            if "=" not in part:
+                raise ValueError("raw metadata malformed")
+            key, value = part.split("=", 1)
+            if key in metadata:
+                raise ValueError("raw metadata duplicate key")
+            metadata[key] = value
+        if set(metadata) != {"schema", "channel", "run_id", "sample_rate_hz", "duration_s"}:
+            raise ValueError("raw metadata keys invalid")
+        if metadata["schema"] != RAW_SCHEMA or metadata["channel"] != expected_channel:
+            raise ValueError("raw schema/channel mismatch")
+        if metadata["run_id"] != expected_run_id:
+            raise ValueError("raw run_id mismatch")
+        rate = _raw_number(metadata["sample_rate_hz"], "sample_rate_hz")
+        declared_duration = _raw_number(metadata["duration_s"], "duration_s")
+        if declared_duration != duration_s:
+            raise ValueError("raw duration_s mismatch")
+        if expected_channel in RAW_FIXED_RATES and rate != RAW_FIXED_RATES[expected_channel]:
+            raise ValueError("raw sample_rate_hz mismatch")
+        if expected_channel == "trh" and rate < 1:
+            raise ValueError("TRH sample_rate_hz must be >= 1")
+        if expected_channel == "droplets_particles" and rate < 1 / 60:
+            raise ValueError("droplets/particles sample_rate_hz too low")
+        reader = csv.DictReader(handle, strict=True)
+        if tuple(reader.fieldnames or ()) != RAW_HEADERS[expected_channel]:
+            raise ValueError("raw channel header mismatch")
+        windows = [{"count": 0, "first": None, "last": None, "gap": 0.0, "sums": {}, "max": {}, "any": {}} for _ in range(int(duration_s // 60))]
+        previous = None
+        for row in reader:
+            if None in row:
+                raise ValueError("raw row has extra columns")
+            timestamp = _raw_number(row["timestamp_s"], "timestamp_s")
+            if not 0 <= timestamp < duration_s:
+                raise ValueError("raw timestamp outside declared duration")
+            if previous is not None and timestamp <= previous:
+                raise ValueError("raw timestamps must be strictly increasing")
+            index = int(timestamp // 60)
+            window = windows[index]
+            if window["last"] is not None:
+                window["gap"] = max(window["gap"], timestamp - window["last"])
+            window["first"] = timestamp if window["first"] is None else window["first"]
+            window["last"] = timestamp
+            window["count"] += 1
+            for field in RAW_HEADERS[expected_channel][1:]:
+                if expected_channel == "droplets_particles":
+                    if row[field] not in {"true", "false"}:
+                        raise ValueError(f"raw {field} requires strict true/false")
+                    window["any"][field] = window["any"].get(field, False) or row[field] == "true"
+                    continue
+                value = _raw_number(row[field], field)
+                domains = {
+                    "flow_lpm": (0, float("inf")), "pressure_drop_pa": (0, 500),
+                    "inspired_co2_percent": (0, 5), "inlet_temp_c": (-20, 50),
+                    "inspired_temp_c": (-20, 50), "inlet_rh_percent": (0, 100),
+                    "inspired_rh_percent": (0, 100),
+                }
+                low, high = domains[field]
+                if not low <= value <= high:
+                    raise ValueError(f"raw {field} outside physical domain")
+                window["sums"][field] = window["sums"].get(field, 0.0) + value
+                window["max"][field] = max(window["max"].get(field, value), value)
+            previous = timestamp
+    minimum = math.ceil(rate * 60 - 1e-9)
+    allowed_gap = {"flow_dp": 0.1, "co2": 0.2, "trh": 2 / rate, "droplets_particles": 60.1}[expected_channel]
+    summaries = []
+    for index, window in enumerate(windows):
+        start, end = index * 60.0, (index + 1) * 60.0
+        if window["count"] < minimum:
+            raise ValueError(f"raw {expected_channel} sample count below declared rate in window {index}")
+        edge_gap = max(window["first"] - start, end - window["last"], window["gap"])
+        if edge_gap > allowed_gap + 1e-9:
+            raise ValueError(f"raw {expected_channel} timestamp gap exceeds limit in window {index}")
+        values = {}
+        for field, total in window["sums"].items():
+            values[f"mean_{field}"] = total / window["count"]
+            values[f"max_{field}"] = window["max"][field]
+        values.update({f"any_{field}": value for field, value in window["any"].items()})
+        summaries.append(RawWindowSummary(
+            channel=expected_channel, window_start_s=start, window_end_s=end,
+            sample_count=window["count"], max_gap_s=edge_gap,
+            values=tuple(sorted(values.items())),
+        ))
+    return tuple(summaries)
 
 
 def _verify_context(context, expected_kind):
@@ -210,6 +344,51 @@ def _evaluate_long(item, protocol):
     for index, measurement in enumerate(measurements):
         if measurement.window_start_s != index * 60 or measurement.window_end_s != (index + 1) * 60:
             raise ValueError("four-hour aggregate requires exact contiguous 60 s windows")
+    channels = {
+        "flow_dp": parse_raw_channel(context.flow_dp_raw_path, "flow_dp", context.run_id),
+        "co2": parse_raw_channel(context.co2_raw_path, "co2", context.run_id),
+        "trh": parse_raw_channel(context.trh_raw_path, "trh", context.run_id),
+        "droplets_particles": parse_raw_channel(
+            context.droplet_particle_evidence_path, "droplets_particles", context.run_id
+        ),
+    }
+    for index, measurement in enumerate(measurements):
+        flow = dict(channels["flow_dp"][index].values)
+        co2 = dict(channels["co2"][index].values)
+        trh = dict(channels["trh"][index].values)
+        safety = dict(channels["droplets_particles"][index].values)
+        if abs(measurement.flow_lpm - flow["mean_flow_lpm"]) > protocol.flow_tolerance_lpm:
+            raise ValueError("aggregate flow does not reconcile with FLOW/DP raw")
+        raw_pressure = flow["max_pressure_drop_pa"]
+        if measurement.pressure_drop_pa < raw_pressure or measurement.pressure_drop_pa - raw_pressure > 1:
+            raise ValueError("aggregate pressure understates or differs from FLOW/DP raw")
+        raw_co2 = co2["max_inspired_co2_percent"]
+        if measurement.inspired_co2_percent < raw_co2 or measurement.inspired_co2_percent - raw_co2 > 0.05:
+            raise ValueError("aggregate CO2 understates or differs from raw")
+        tolerances = {
+            "inlet_temp_c": 0.3, "inspired_temp_c": 0.3,
+            "inlet_rh_percent": 2, "inspired_rh_percent": 2,
+        }
+        for field, tolerance in tolerances.items():
+            if abs(getattr(measurement, field) - trh[f"mean_{field}"]) > tolerance:
+                raise ValueError(f"aggregate {field} does not reconcile with TRH raw")
+        raw_gain = absolute_humidity_mg_l(
+            trh["mean_inspired_temp_c"], trh["mean_inspired_rh_percent"]
+        ) - absolute_humidity_mg_l(
+            trh["mean_inlet_temp_c"], trh["mean_inlet_rh_percent"]
+        )
+        if abs(measurement.humidity_gain_mg_l - raw_gain) > 1.0:
+            raise ValueError("aggregate humidity gain does not reconcile with TRH raw")
+        if measurement.droplets_detected != safety["any_droplets_detected"]:
+            raise ValueError("aggregate droplets flag does not reconcile with raw")
+        if measurement.particles_above_control != safety["any_particles_above_control"]:
+            raise ValueError("aggregate particles flag does not reconcile with raw")
+        flow_summary = channels["flow_dp"][index]
+        co2_summary = channels["co2"][index]
+        if measurement.flow_dp_source_sample_count > flow_summary.sample_count or measurement.flow_dp_max_source_gap_s < flow_summary.max_gap_s - 1e-9:
+            raise ValueError("aggregate FLOW/DP count/gap is not conservative")
+        if measurement.co2_source_sample_count > co2_summary.sample_count or measurement.co2_max_source_gap_s < co2_summary.max_gap_s - 1e-9:
+            raise ValueError("aggregate CO2 count/gap is not conservative")
     return evaluate_environment_run(measurements, protocol, context.environment_id)
 
 

@@ -1,4 +1,5 @@
 import csv
+import gzip
 import hashlib
 from dataclasses import replace
 from pathlib import Path
@@ -123,11 +124,31 @@ def context(tmp_path, raw, unit, replicate, environment, kind="spot"):
     calibration, leak, controls, manifest = evidence(tmp_path)
     extra = {}
     if kind == "four_hour":
-        for channel in ("flow_dp", "co2", "trh", "droplet_particle"):
-            path = tmp_path / f"{raw.stem}-{channel}.raw"
-            path.write_text(f"run={raw.stem}; channel={channel}; duration_s=14400\n", encoding="utf-8")
-            extra[f"{channel}_raw_path" if channel != "droplet_particle" else "droplet_particle_evidence_path"] = path
-            extra[f"{channel}_raw_sha256" if channel != "droplet_particle" else "droplet_particle_evidence_sha256"] = digest(path)
+        aggregate = list(csv.DictReader(raw.open(newline="", encoding="utf-8")))
+        run_id = f"{kind}-{unit}-{environment}"
+        specs = {
+            "flow_dp": (20, ("timestamp_s", "flow_lpm", "pressure_drop_pa")),
+            "co2": (10, ("timestamp_s", "inspired_co2_percent")),
+            "trh": (1, ("timestamp_s", "inlet_temp_c", "inlet_rh_percent", "inspired_temp_c", "inspired_rh_percent")),
+            "droplets_particles": (1 / 60, ("timestamp_s", "droplets_detected", "particles_above_control")),
+        }
+        for channel, (rate, headers) in specs.items():
+            path = tmp_path / f"{raw.stem}-{channel}.csv.gz"
+            with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+                handle.write(f"# schema=HME_RAW_V1,channel={channel},run_id={run_id},sample_rate_hz={rate!r},duration_s=14400\n")
+                writer = csv.DictWriter(handle, fieldnames=headers, lineterminator="\n")
+                writer.writeheader()
+                samples = 1 if channel == "droplets_particles" else int(rate * 60)
+                for row in aggregate:
+                    start = float(row["window_start_s"])
+                    for sample in range(samples):
+                        output = {"timestamp_s": f"{start + sample / rate:.6f}"}
+                        for field in headers[1:]:
+                            output[field] = row[field]
+                        writer.writerow(output)
+            prefix = "droplet_particle_evidence" if channel == "droplets_particles" else f"{channel}_raw"
+            extra[f"{prefix}_path"] = path
+            extra[f"{prefix}_sha256"] = digest(path)
     return FinalistRunContext(
         run_id=f"{kind}-{unit}-{environment}", unit_id=unit, variant_id="V01",
         replicate=replicate, environment_id=environment, attempt_id=1, kind=kind,
