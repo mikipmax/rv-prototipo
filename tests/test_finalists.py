@@ -1,5 +1,6 @@
 import csv
 import gzip
+import json
 import hashlib
 from dataclasses import replace
 from pathlib import Path
@@ -205,6 +206,32 @@ def context(tmp_path, raw, unit, replicate, environment, kind="spot"):
             prefix = "droplet_particle_evidence" if channel == "droplets_particles" else f"{channel}_raw"
             extra[f"{prefix}_path"] = path
             extra[f"{prefix}_sha256"] = digest(path)
+        dead_calibration = tmp_path / "dead-space-calibration.txt"
+        dead_calibration.write_text("dead-space calibration valid\n", encoding="utf-8")
+        dead_space = tmp_path / f"{raw.stem}-dead-space.json"
+        dead_space.write_text(json.dumps({
+            "schema": "HME_DEAD_SPACE_V1", "run_id": run_id, "unit": "mL",
+            "method": "gas_displacement", "instrument_id": "DS-01",
+            "measured_dead_space_ml": 40, "expanded_uncertainty_ml": 1,
+            "calibration_sha256": digest(dead_calibration),
+        }), encoding="utf-8")
+        mass = tmp_path / f"{raw.stem}-mass.json"
+        mass_points = [{"time_min": minute, "mass_g": 10 + replicate * .01}
+                       for minute in range(0, 241, 30)]
+        mass.write_text(json.dumps({
+            "schema": "HME_MASS_V1", "run_id": run_id, "unit": "g",
+            "instrument_id": "BAL-01", "initial_mass_g": mass_points[0]["mass_g"],
+            "final_mass_g": mass_points[-1]["mass_g"], "timepoint_count": 9,
+            "timepoints": mass_points, "calibration_sha256": digest(calibration),
+        }), encoding="utf-8")
+        extra.update({
+            "dead_space_evidence_path": dead_space,
+            "dead_space_evidence_sha256": digest(dead_space),
+            "dead_space_calibration_evidence_path": dead_calibration,
+            "dead_space_calibration_evidence_sha256": digest(dead_calibration),
+            "mass_evidence_path": mass,
+            "mass_evidence_sha256": digest(mass),
+        })
     return FinalistRunContext(
         run_id=f"{kind}-{unit}-{environment}", unit_id=unit, variant_id="V01",
         replicate=replicate, environment_id=environment, attempt_id=1, kind=kind,
@@ -380,6 +407,29 @@ def test_final_artifact_and_report_require_replay(tmp_path):
         assert replay.run.passed is False
         assert any(expected_failure in failure for failure in replay.run.failures)
     trh_path.write_bytes(original_trh)
+    dead_path = first_input.context.dead_space_evidence_path
+    original_dead_bytes = dead_path.read_bytes()
+    original_dead = json.loads(original_dead_bytes.decode("utf-8"))
+    unsafe_dead = {**original_dead, "measured_dead_space_ml": 49, "expanded_uncertainty_ml": 2}
+    dead_path.write_text(json.dumps(unsafe_dead), encoding="utf-8")
+    unsafe_input = FinalistRunInput(replace(
+        first_input.context, dead_space_evidence_sha256=digest(dead_path)
+    ))
+    unsafe_replay = _evaluate_long(unsafe_input, PROTOCOL)
+    assert unsafe_replay.run.passed is False
+    assert any("dead_space" in failure for failure in unsafe_replay.run.failures)
+    for field, value in (("run_id", "WRONG"), ("unit", "L"), ("method", "liquid_fill")):
+        dead_path.write_text(json.dumps({**original_dead, field: value}), encoding="utf-8")
+        malformed = FinalistRunInput(replace(
+            first_input.context, dead_space_evidence_sha256=digest(dead_path)
+        ))
+        with pytest.raises(ValueError, match="dead-space"):
+            _evaluate_long(malformed, PROTOCOL)
+    dead_path.write_bytes(original_dead_bytes)
+    with pytest.raises(ValueError, match="dead-space SHA-256"):
+        _evaluate_long(FinalistRunInput(replace(
+            first_input.context, dead_space_evidence_sha256="0" * 64
+        )), PROTOCOL)
     artifact = tmp_path / "final.json"
     report = tmp_path / "report.md"
     write_final_artifact(artifact, final)

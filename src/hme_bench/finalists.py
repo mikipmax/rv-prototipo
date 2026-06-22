@@ -61,6 +61,12 @@ class FinalistRunContext:
     trh_raw_sha256: str = ""
     droplet_particle_evidence_path: Optional[Path] = None
     droplet_particle_evidence_sha256: str = ""
+    dead_space_evidence_path: Optional[Path] = None
+    dead_space_evidence_sha256: str = ""
+    dead_space_calibration_evidence_path: Optional[Path] = None
+    dead_space_calibration_evidence_sha256: str = ""
+    mass_evidence_path: Optional[Path] = None
+    mass_evidence_sha256: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,6 +150,7 @@ class FinalVariantResult:
     inputs: Tuple[FinalistRunInput, ...]
     checkpoints: Tuple[CheckpointSummary, ...]
     canonical_raw_digests: Tuple[Tuple[str, str], ...]
+    custody_summaries: Tuple["CustodySummary", ...]
 
 
 @dataclass(frozen=True)
@@ -151,6 +158,18 @@ class _LongReplay:
     run: EnvironmentRunResult
     canonical: Tuple[CampaignMeasurement, ...]
     canonical_digest: str
+    custody: "CustodySummary"
+
+
+@dataclass(frozen=True)
+class CustodySummary:
+    run_id: str
+    dead_space_upper_bound_ml: float
+    dead_space_evidence_sha256: str
+    initial_mass_g: float
+    final_mass_g: float
+    mass_timepoint_count: int
+    mass_evidence_sha256: str
 
 
 def _sha256(path):
@@ -167,6 +186,76 @@ def _verify_file(path, expected, label):
         raise ValueError(f"{label} evidence missing or empty")
     if not _is_hash(expected) or _sha256(path).lower() != expected.lower():
         raise ValueError(f"{label} SHA-256 mismatch")
+
+
+def _finite_number(value, field, minimum=None, maximum=None, strict_positive=False):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"{field} must be a finite number")
+    number = float(value)
+    if strict_positive and number <= 0:
+        raise ValueError(f"{field} must be > 0")
+    if minimum is not None and number < minimum:
+        raise ValueError(f"{field} below allowed domain")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"{field} above allowed domain")
+    return number
+
+
+def _load_dead_space_evidence(context):
+    payload = json.loads(Path(context.dead_space_evidence_path).read_text(encoding="utf-8"))
+    expected = {
+        "schema", "run_id", "unit", "method", "instrument_id",
+        "measured_dead_space_ml", "expanded_uncertainty_ml", "calibration_sha256",
+    }
+    if type(payload) is not dict or set(payload) != expected:
+        raise ValueError("dead-space evidence exact schema invalid")
+    if payload["schema"] != "HME_DEAD_SPACE_V1" or payload["run_id"] != context.run_id:
+        raise ValueError("dead-space schema/run_id mismatch")
+    if payload["unit"] != "mL":
+        raise ValueError("dead-space unit must be mL")
+    if payload["method"] not in {"gas_displacement", "volumetric_fixture"}:
+        raise ValueError("dead-space method not allowed")
+    if type(payload["instrument_id"]) is not str or not payload["instrument_id"].strip():
+        raise ValueError("dead-space instrument_id required")
+    measured = _finite_number(payload["measured_dead_space_ml"], "measured_dead_space_ml", minimum=0)
+    uncertainty = _finite_number(payload["expanded_uncertainty_ml"], "expanded_uncertainty_ml", minimum=0, maximum=5)
+    if not _is_hash(payload["calibration_sha256"]) or payload["calibration_sha256"].lower() != context.dead_space_calibration_evidence_sha256.lower():
+        raise ValueError("dead-space calibration_sha256 mismatch")
+    return measured + uncertainty
+
+
+def _load_mass_evidence(context):
+    payload = json.loads(Path(context.mass_evidence_path).read_text(encoding="utf-8"))
+    expected = {
+        "schema", "run_id", "unit", "instrument_id", "initial_mass_g",
+        "final_mass_g", "timepoint_count", "timepoints", "calibration_sha256",
+    }
+    if type(payload) is not dict or set(payload) != expected:
+        raise ValueError("mass evidence exact schema invalid")
+    if payload["schema"] != "HME_MASS_V1" or payload["run_id"] != context.run_id:
+        raise ValueError("mass schema/run_id mismatch")
+    if payload["unit"] != "g":
+        raise ValueError("mass unit must be g")
+    if type(payload["instrument_id"]) is not str or not payload["instrument_id"].strip():
+        raise ValueError("mass instrument_id required")
+    if not _is_hash(payload["calibration_sha256"]) or payload["calibration_sha256"].lower() != context.calibration_evidence_sha256.lower():
+        raise ValueError("mass calibration_sha256 mismatch")
+    if type(payload["timepoint_count"]) is not int or payload["timepoint_count"] != 9:
+        raise ValueError("mass timepoint_count must be 9")
+    points = payload["timepoints"]
+    if type(points) is not list or len(points) != 9:
+        raise ValueError("mass evidence requires nine timepoints")
+    expected_minutes = list(range(0, 241, 30))
+    masses = []
+    for point, minute in zip(points, expected_minutes):
+        if type(point) is not dict or set(point) != {"time_min", "mass_g"} or point["time_min"] != minute:
+            raise ValueError("mass timepoints must be exactly 0..240 each 30 min")
+        masses.append(_finite_number(point["mass_g"], "mass_g", strict_positive=True))
+    initial = _finite_number(payload["initial_mass_g"], "initial_mass_g", strict_positive=True)
+    final = _finite_number(payload["final_mass_g"], "final_mass_g", strict_positive=True)
+    if initial != masses[0] or final != masses[-1]:
+        raise ValueError("mass initial/final must match timepoint series")
+    return initial, final, len(masses)
 
 
 def _open_raw_text(path):
@@ -349,6 +438,12 @@ def _verify_context(context, expected_kind):
             raise ValueError("four-hour raw/evidence files must be present, distinct, and separate from aggregate CSV")
         for path, expected, label in channel_fields:
             _verify_file(path, expected, label)
+        for path, expected, label in (
+            (context.dead_space_evidence_path, context.dead_space_evidence_sha256, "dead-space"),
+            (context.dead_space_calibration_evidence_path, context.dead_space_calibration_evidence_sha256, "dead-space calibration"),
+            (context.mass_evidence_path, context.mass_evidence_sha256, "mass"),
+        ):
+            _verify_file(path, expected, label)
 
 
 def _screening_context(context):
@@ -384,6 +479,8 @@ def _evaluate_long(item, protocol):
     for index, measurement in enumerate(measurements):
         if measurement.window_start_s != index * 60 or measurement.window_end_s != (index + 1) * 60:
             raise ValueError("four-hour aggregate requires exact contiguous 60 s windows")
+    dead_space_upper = _load_dead_space_evidence(context)
+    initial_mass, final_mass, mass_count = _load_mass_evidence(context)
     channels = {
         "flow_dp": parse_raw_channel(context.flow_dp_raw_path, "flow_dp", context.run_id),
         "co2": parse_raw_channel(context.co2_raw_path, "co2", context.run_id),
@@ -467,7 +564,7 @@ def _evaluate_long(item, protocol):
             inspired_rh_percent=trh["min_inspired_ah_rh_percent"],
             pressure_drop_pa=raw_pressure,
             inspired_co2_percent=raw_co2,
-            dead_space_ml=measurement.dead_space_ml,
+            dead_space_ml=dead_space_upper,
             droplets_detected=safety["any_droplets_detected"],
             particles_above_control=safety["any_particles_above_control"],
             inlet_humidity_mg_l=inlet_humidity,
@@ -507,6 +604,14 @@ def _evaluate_long(item, protocol):
     return _LongReplay(
         run=run, canonical=canonical_tuple,
         canonical_digest=hashlib.sha256(canonical_payload).hexdigest(),
+        custody=CustodySummary(
+            run_id=context.run_id,
+            dead_space_upper_bound_ml=dead_space_upper,
+            dead_space_evidence_sha256=context.dead_space_evidence_sha256.lower(),
+            initial_mass_g=initial_mass, final_mass_g=final_mass,
+            mass_timepoint_count=mass_count,
+            mass_evidence_sha256=context.mass_evidence_sha256.lower(),
+        ),
     )
 
 
@@ -570,6 +675,8 @@ def _validate_independent_inputs(resolved, *, long_run):
             ("co2_raw_path", "co2_raw_sha256", "CO2"),
             ("trh_raw_path", "trh_raw_sha256", "TRH"),
             ("droplet_particle_evidence_path", "droplet_particle_evidence_sha256", "droplets/particles"),
+            ("dead_space_evidence_path", "dead_space_evidence_sha256", "dead-space evidence"),
+            ("mass_evidence_path", "mass_evidence_sha256", "mass evidence"),
         ):
             paths = [str(Path(getattr(context, path_field)).resolve()) for context in contexts]
             hashes = [getattr(context, hash_field).lower() for context in contexts]
@@ -680,6 +787,8 @@ def _context_from_dict(data):
         "repeat_authorization_evidence_path",
         "flow_dp_raw_path", "co2_raw_path", "trh_raw_path",
         "droplet_particle_evidence_path",
+        "dead_space_evidence_path", "dead_space_calibration_evidence_path",
+        "mass_evidence_path",
     ):
         if values.get(field) is not None:
             values[field] = Path(values[field])
@@ -790,6 +899,7 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
         canonical_raw_digests=tuple(
             (item.context.run_id, replay.canonical_digest) for item, replay in resolved
         ),
+        custody_summaries=tuple(replay.custody for _, replay in resolved),
     )
 
 
@@ -805,6 +915,7 @@ def _final_payload(result):
         "input_identities": _identity_records(result.inputs),
         "checkpoints": [asdict(item) for item in result.checkpoints],
         "canonical_raw_digests": [list(item) for item in result.canonical_raw_digests],
+        "custody_summaries": [asdict(item) for item in result.custody_summaries],
     }
 
 
