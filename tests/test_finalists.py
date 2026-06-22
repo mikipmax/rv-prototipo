@@ -9,6 +9,7 @@ import pytest
 from hme_bench.acquisition import CAMPAIGN_HEADERS
 from hme_bench.finalists import (
     FinalistRunContext, FinalistRunInput, ScreeningEligibilityInput, finalize_variant,
+    parse_raw_channel,
     select_worst_environment, verify_final_artifact,
     verify_selection_artifact, write_final_artifact, write_final_report,
     write_selection_artifact,
@@ -27,6 +28,45 @@ PROTOCOL = load_protocol(PROTOCOL_PATH)
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def short_flow_raw(path):
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        handle.write("# schema=HME_RAW_V1,channel=flow_dp,run_id=RUN-1,sample_rate_hz=20,duration_s=60\n")
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(("timestamp_s", "flow_lpm", "pressure_drop_pa"))
+        for index in range(1200):
+            writer.writerow((f"{index / 20:.2f}", "30", "20"))
+
+
+def test_raw_parser_streams_valid_gzip_and_summarizes_one_window(tmp_path):
+    path = tmp_path / "flow.csv.gz"
+    short_flow_raw(path)
+    result = parse_raw_channel(path, "flow_dp", "RUN-1", duration_s=60)
+    assert len(result) == 1
+    assert result[0].sample_count == 1200
+    assert dict(result[0].values)["max_pressure_drop_pa"] == 20
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda text: text.replace("channel=flow_dp", "channel=co2", 1),
+    lambda text: text.replace("run_id=RUN-1", "run_id=OTHER", 1),
+    lambda text: text.replace("sample_rate_hz=20", "sample_rate_hz=19", 1),
+    lambda text: text.replace("duration_s=60", "duration_s=59", 1),
+    lambda text: text.replace("pressure_drop_pa", "bad_header", 1),
+    lambda text: text.replace("0.00,30,20", "nan,30,20", 1),
+    lambda text: text.replace("0.00,30,20", "0.00,30,501", 1),
+    lambda text: "\n".join(text.splitlines()[:-1]) + "\n",
+])
+def test_raw_parser_rejects_semantic_tampering(tmp_path, mutation):
+    path = tmp_path / "flow.csv.gz"
+    short_flow_raw(path)
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        text = handle.read()
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        handle.write(mutation(text))
+    with pytest.raises(ValueError):
+        parse_raw_channel(path, "flow_dp", "RUN-1", duration_s=60)
 
 
 def evidence(tmp_path):
@@ -168,7 +208,8 @@ def spot_inputs(tmp_path, same=False):
     for replicate in (1, 2, 3):
         for environment in ("ac_22", "ac_16", "cold_6"):
             raw = tmp_path / f"{replicate}-{environment}.csv"
-            spot_raw(raw, environment, 60 if same else {"ac_22": 65, "ac_16": 60, "cold_6": 55}[environment])
+            base_rh = 60 if same else {"ac_22": 65, "ac_16": 60, "cold_6": 55}[environment]
+            spot_raw(raw, environment, base_rh + replicate * 0.01)
             inputs.append(FinalistRunInput(context(tmp_path, raw, f"V01-R{replicate}", replicate, environment)))
     return tuple(inputs)
 
@@ -224,6 +265,17 @@ def test_requires_three_distinct_units_and_replicates(tmp_path):
         select_worst_environment(tuple(inputs), PROTOCOL, eligibility(tmp_path))
 
 
+def test_spot_replicates_reject_shared_run_and_aggregate_identity(tmp_path):
+    inputs = list(spot_inputs(tmp_path))
+    first, second = inputs[0], inputs[3]
+    inputs[3] = FinalistRunInput(replace(
+        second.context, run_id=first.context.run_id,
+        raw_path=first.context.raw_path, raw_sha256=first.context.raw_sha256,
+    ))
+    with pytest.raises(ValueError, match="unique"):
+        select_worst_environment(tuple(inputs), PROTOCOL, eligibility(tmp_path))
+
+
 def test_failing_spot_discards_variant(tmp_path):
     inputs = list(spot_inputs(tmp_path))
     failed = inputs[0].context.raw_path
@@ -274,6 +326,7 @@ def test_final_artifact_and_report_require_replay(tmp_path):
                     "flow_dp_source_sample_count": "1200",
                     "co2_source_sample_count": "600",
                     "flow_lpm": "15" if index == 1 else "60" if index == 2 else "30",
+                    "pressure_drop_pa": str(20 + replicate * 0.1),
                 })
                 generated.append(row)
             writer.writerows(generated)
@@ -286,6 +339,14 @@ def test_final_artifact_and_report_require_replay(tmp_path):
     first = [item for item in final.checkpoints if item.run_id == long_inputs[0].context.run_id]
     assert (first[0].window_start_s, first[0].window_end_s) == (0, 60)
     assert (first[-1].window_start_s, first[-1].window_end_s) == (14340, 14400)
+    duplicate_channel = list(long_inputs)
+    duplicate_channel[1] = FinalistRunInput(replace(
+        duplicate_channel[1].context,
+        flow_dp_raw_path=duplicate_channel[0].context.flow_dp_raw_path,
+        flow_dp_raw_sha256=duplicate_channel[0].context.flow_dp_raw_sha256,
+    ))
+    with pytest.raises(ValueError):
+        finalize_variant(selection_path, tuple(duplicate_channel), PROTOCOL)
     artifact = tmp_path / "final.json"
     report = tmp_path / "report.md"
     write_final_artifact(artifact, final)

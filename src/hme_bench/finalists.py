@@ -437,6 +437,38 @@ def _resolve_attempts(inputs, evaluator, protocol):
     return tuple(resolved)
 
 
+def _validate_independent_inputs(resolved, *, long_run):
+    contexts = [item.context for item, _ in resolved]
+    run_ids = [context.run_id for context in contexts]
+    aggregate_paths = [str(Path(context.raw_path).resolve()) for context in contexts]
+    aggregate_hashes = [context.raw_sha256.lower() for context in contexts]
+    if len(set(run_ids)) != len(run_ids):
+        raise ValueError("independent runs require unique run_id values")
+    if len(set(aggregate_paths)) != len(aggregate_paths) or len(set(aggregate_hashes)) != len(aggregate_hashes):
+        raise ValueError("independent runs require unique aggregate raw paths and SHA-256 values")
+    if long_run:
+        for path_field, hash_field, label in (
+            ("flow_dp_raw_path", "flow_dp_raw_sha256", "FLOW/DP"),
+            ("co2_raw_path", "co2_raw_sha256", "CO2"),
+            ("trh_raw_path", "trh_raw_sha256", "TRH"),
+            ("droplet_particle_evidence_path", "droplet_particle_evidence_sha256", "droplets/particles"),
+        ):
+            paths = [str(Path(getattr(context, path_field)).resolve()) for context in contexts]
+            hashes = [getattr(context, hash_field).lower() for context in contexts]
+            if len(set(paths)) != len(paths) or len(set(hashes)) != len(hashes):
+                raise ValueError(f"independent long runs require unique {label} paths and SHA-256 values")
+
+
+def _identity_records(inputs):
+    return [{
+        "run_id": item.context.run_id,
+        "unit_id": item.context.unit_id,
+        "replicate": item.context.replicate,
+        "aggregate_raw_path": str(Path(item.context.raw_path).resolve()),
+        "aggregate_raw_sha256": item.context.raw_sha256.lower(),
+    } for item in inputs]
+
+
 def _verify_eligibility(eligibility, protocol, variant_id):
     if type(eligibility) is not ScreeningEligibilityInput:
         raise ValueError("ScreeningEligibilityInput is mandatory")
@@ -474,6 +506,7 @@ def select_worst_environment(spot_inputs, protocol, eligibility):
         raise ValueError("one variant required")
     eligible_units = _verify_eligibility(eligibility, protocol, next(iter(preliminary_variants)))
     resolved = _resolve_attempts(spot_inputs, _evaluate_spot, protocol)
+    _validate_independent_inputs(resolved, long_run=False)
     if len(resolved) != 9:
         raise ValueError("exactly 3 replicates x 3 environments required")
     contexts = [item.context for item, _ in resolved]
@@ -558,6 +591,7 @@ def _selection_payload(selection):
         "environment_minima": [list(item) for item in selection.environment_minima],
         "evaluations": [{**asdict(item), "failures": list(item.failures)} for item in selection.evaluations],
         "inputs": [_context_dict(item.context) for item in selection.inputs],
+        "input_identities": _identity_records(selection.inputs),
         "eligibility": _eligibility_dict(selection.eligibility),
     }
 
@@ -603,6 +637,7 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
     if selection.status != "APTA PARA ENSAYO LARGO" or selection.environment_id is None:
         raise ValueError("discarded characterization cannot enter long test")
     resolved = _resolve_attempts(long_inputs, _evaluate_long, protocol)
+    _validate_independent_inputs(resolved, long_run=True)
     if len(resolved) != 3:
         raise ValueError("exactly three four-hour runs required")
     contexts = [item.context for item, _ in resolved]
@@ -646,6 +681,7 @@ def _final_payload(result):
         "eligibility": selection_payload["eligibility"],
         "runs": [asdict(run) for run in result.runs],
         "inputs": [_context_dict(item.context) for item in result.inputs],
+        "input_identities": _identity_records(result.inputs),
         "checkpoints": [asdict(item) for item in result.checkpoints],
     }
 
