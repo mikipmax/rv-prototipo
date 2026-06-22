@@ -13,6 +13,7 @@ from hme_bench.finalists import (
     select_worst_environment, verify_final_artifact,
     verify_selection_artifact, write_final_artifact, write_final_report,
     write_selection_artifact,
+    _evaluate_long,
 )
 from hme_bench.protocol import load_protocol
 from hme_bench.screening import (
@@ -37,6 +38,21 @@ def short_flow_raw(path):
         writer.writerow(("timestamp_s", "flow_lpm", "pressure_drop_pa"))
         for index in range(1200):
             writer.writerow((f"{index / 20:.2f}", "30", "20"))
+
+
+def mutate_gzip_rows(path, field, value, count=1):
+    with gzip.open(path, "rt", encoding="utf-8", newline="") as handle:
+        metadata = handle.readline()
+        reader = csv.DictReader(handle)
+        headers = reader.fieldnames
+        rows = list(reader)
+    for row in rows[:count]:
+        row[field] = str(value)
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        handle.write(metadata)
+        writer = csv.DictWriter(handle, fieldnames=headers, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def test_raw_parser_streams_valid_gzip_and_summarizes_one_window(tmp_path):
@@ -347,6 +363,23 @@ def test_final_artifact_and_report_require_replay(tmp_path):
     ))
     with pytest.raises(ValueError):
         finalize_variant(selection_path, tuple(duplicate_channel), PROTOCOL)
+    first_input = long_inputs[0]
+    trh_path = first_input.context.trh_raw_path
+    original_trh = trh_path.read_bytes()
+    for field, value, count, expected_failure in (
+        ("inspired_rh_percent", 52, 60, "humidity"),
+        ("inspired_temp_c", 13.8, 1, "temperature"),
+        ("inlet_temp_c", 6.7, 1, "raw_inlet_environment"),
+    ):
+        trh_path.write_bytes(original_trh)
+        mutate_gzip_rows(trh_path, field, value, count)
+        changed = FinalistRunInput(replace(
+            first_input.context, trh_raw_sha256=digest(trh_path)
+        ))
+        replay = _evaluate_long(changed, PROTOCOL)
+        assert replay.run.passed is False
+        assert any(expected_failure in failure for failure in replay.run.failures)
+    trh_path.write_bytes(original_trh)
     artifact = tmp_path / "final.json"
     report = tmp_path / "report.md"
     write_final_artifact(artifact, final)

@@ -13,7 +13,9 @@ from typing import Optional, Tuple
 
 from hme_bench.acquisition import read_campaign_measurements
 from hme_bench.campaign import evaluate_environment_run
-from hme_bench.models import EnvironmentRunResult, Protocol
+from hme_bench.models import (
+    AcceptanceResult, CampaignMeasurement, EnvironmentRunResult, Protocol,
+)
 from hme_bench.psychrometrics import absolute_humidity_mg_l
 from hme_bench.screening import (
     ScreeningRunContext, evaluate_characterization_csv,
@@ -141,6 +143,14 @@ class FinalVariantResult:
     runs: Tuple[EnvironmentRunResult, ...]
     inputs: Tuple[FinalistRunInput, ...]
     checkpoints: Tuple[CheckpointSummary, ...]
+    canonical_raw_digests: Tuple[Tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class _LongReplay:
+    run: EnvironmentRunResult
+    canonical: Tuple[CampaignMeasurement, ...]
+    canonical_digest: str
 
 
 def _sha256(path):
@@ -211,7 +221,7 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
         reader = csv.DictReader(handle, strict=True)
         if tuple(reader.fieldnames or ()) != RAW_HEADERS[expected_channel]:
             raise ValueError("raw channel header mismatch")
-        windows = [{"count": 0, "first": None, "last": None, "gap": 0.0, "sums": {}, "max": {}, "any": {}} for _ in range(int(duration_s // 60))]
+        windows = [{"count": 0, "first": None, "last": None, "gap": 0.0, "sums": {}, "max": {}, "any": {}, "special": {}} for _ in range(int(duration_s // 60))]
         previous = None
         for row in reader:
             if None in row:
@@ -228,6 +238,7 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
             window["first"] = timestamp if window["first"] is None else window["first"]
             window["last"] = timestamp
             window["count"] += 1
+            parsed_values = {}
             for field in RAW_HEADERS[expected_channel][1:]:
                 if expected_channel == "droplets_particles":
                     if row[field] not in {"true", "false"}:
@@ -244,8 +255,36 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
                 low, high = domains[field]
                 if not low <= value <= high:
                     raise ValueError(f"raw {field} outside physical domain")
+                parsed_values[field] = value
                 window["sums"][field] = window["sums"].get(field, 0.0) + value
                 window["max"][field] = max(window["max"].get(field, value), value)
+            if expected_channel == "trh":
+                inlet_ah = absolute_humidity_mg_l(
+                    parsed_values["inlet_temp_c"], parsed_values["inlet_rh_percent"]
+                )
+                inspired_ah = absolute_humidity_mg_l(
+                    parsed_values["inspired_temp_c"], parsed_values["inspired_rh_percent"]
+                )
+                special = window["special"]
+                if "max_inlet_ah" not in special or inlet_ah > special["max_inlet_ah"]:
+                    special.update({
+                        "max_inlet_ah": inlet_ah,
+                        "max_inlet_ah_temp_c": parsed_values["inlet_temp_c"],
+                        "max_inlet_ah_rh_percent": parsed_values["inlet_rh_percent"],
+                    })
+                if "min_inspired_ah" not in special or inspired_ah < special["min_inspired_ah"]:
+                    special.update({
+                        "min_inspired_ah": inspired_ah,
+                        "min_inspired_ah_temp_c": parsed_values["inspired_temp_c"],
+                        "min_inspired_ah_rh_percent": parsed_values["inspired_rh_percent"],
+                    })
+                for field in ("inlet_temp_c", "inlet_rh_percent"):
+                    special[f"min_{field}"] = min(special.get(f"min_{field}", parsed_values[field]), parsed_values[field])
+                    special[f"max_{field}"] = max(special.get(f"max_{field}", parsed_values[field]), parsed_values[field])
+                special["min_inspired_temp_c"] = min(
+                    special.get("min_inspired_temp_c", parsed_values["inspired_temp_c"]),
+                    parsed_values["inspired_temp_c"],
+                )
             previous = timestamp
     minimum = math.ceil(rate * 60 - 1e-9)
     allowed_gap = {"flow_dp": 0.1, "co2": 0.2, "trh": 2 / rate, "droplets_particles": 60.1}[expected_channel]
@@ -262,6 +301,7 @@ def parse_raw_channel(path, expected_channel, expected_run_id, duration_s=14400)
             values[f"mean_{field}"] = total / window["count"]
             values[f"max_{field}"] = window["max"][field]
         values.update({f"any_{field}": value for field, value in window["any"].items()})
+        values.update(window["special"])
         summaries.append(RawWindowSummary(
             channel=expected_channel, window_start_s=start, window_end_s=end,
             sample_count=window["count"], max_gap_s=edge_gap,
@@ -352,6 +392,10 @@ def _evaluate_long(item, protocol):
             context.droplet_particle_evidence_path, "droplets_particles", context.run_id
         ),
     }
+    environment = next(candidate for candidate in protocol.environments if candidate.id == context.environment_id)
+    canonical = []
+    raw_failures = []
+    audit_failures = []
     for index, measurement in enumerate(measurements):
         flow = dict(channels["flow_dp"][index].values)
         co2 = dict(channels["co2"][index].values)
@@ -371,14 +415,18 @@ def _evaluate_long(item, protocol):
         }
         for field, tolerance in tolerances.items():
             if abs(getattr(measurement, field) - trh[f"mean_{field}"]) > tolerance:
-                raise ValueError(f"aggregate {field} does not reconcile with TRH raw")
+                audit_failures.append(
+                    f"{context.environment_id}@{index * 60:g}:aggregate_{field}_conflict"
+                )
         raw_gain = absolute_humidity_mg_l(
             trh["mean_inspired_temp_c"], trh["mean_inspired_rh_percent"]
         ) - absolute_humidity_mg_l(
             trh["mean_inlet_temp_c"], trh["mean_inlet_rh_percent"]
         )
         if abs(measurement.humidity_gain_mg_l - raw_gain) > 1.0:
-            raise ValueError("aggregate humidity gain does not reconcile with TRH raw")
+            audit_failures.append(
+                f"{context.environment_id}@{index * 60:g}:aggregate_humidity_conflict"
+            )
         if measurement.droplets_detected != safety["any_droplets_detected"]:
             raise ValueError("aggregate droplets flag does not reconcile with raw")
         if measurement.particles_above_control != safety["any_particles_above_control"]:
@@ -389,7 +437,77 @@ def _evaluate_long(item, protocol):
             raise ValueError("aggregate FLOW/DP count/gap is not conservative")
         if measurement.co2_source_sample_count > co2_summary.sample_count or measurement.co2_max_source_gap_s < co2_summary.max_gap_s - 1e-9:
             raise ValueError("aggregate CO2 count/gap is not conservative")
-    return evaluate_environment_run(measurements, protocol, context.environment_id)
+        if (
+            trh["min_inlet_temp_c"] < environment.temp_c - protocol.environment_temp_tolerance_c
+            or trh["max_inlet_temp_c"] > environment.temp_c + protocol.environment_temp_tolerance_c
+            or trh["min_inlet_rh_percent"] < environment.rh_min_percent
+            or trh["max_inlet_rh_percent"] > environment.rh_max_percent
+        ):
+            raw_failures.append(f"{context.environment_id}@{index * 60:g}:raw_inlet_environment")
+        if (
+            environment.min_inspired_temp_c is not None
+            and trh["min_inspired_temp_c"] < environment.min_inspired_temp_c
+        ):
+            raw_failures.append(f"{context.environment_id}@{index * 60:g}:temperature")
+        inlet_humidity = trh["max_inlet_ah"]
+        inspired_humidity = trh["min_inspired_ah"]
+        canonical.append(CampaignMeasurement(
+            timestamp_s=(index + 1) * 60.0,
+            window_start_s=index * 60.0,
+            window_end_s=(index + 1) * 60.0,
+            flow_dp_source_sample_count=flow_summary.sample_count,
+            co2_source_sample_count=co2_summary.sample_count,
+            flow_dp_max_source_gap_s=flow_summary.max_gap_s,
+            co2_max_source_gap_s=co2_summary.max_gap_s,
+            environment_id=context.environment_id,
+            flow_lpm=flow["mean_flow_lpm"],
+            inlet_temp_c=trh["max_inlet_ah_temp_c"],
+            inlet_rh_percent=trh["max_inlet_ah_rh_percent"],
+            inspired_temp_c=trh["min_inspired_ah_temp_c"],
+            inspired_rh_percent=trh["min_inspired_ah_rh_percent"],
+            pressure_drop_pa=raw_pressure,
+            inspired_co2_percent=raw_co2,
+            dead_space_ml=measurement.dead_space_ml,
+            droplets_detected=safety["any_droplets_detected"],
+            particles_above_control=safety["any_particles_above_control"],
+            inlet_humidity_mg_l=inlet_humidity,
+            inspired_humidity_mg_l=inspired_humidity,
+            humidity_gain_mg_l=inspired_humidity - inlet_humidity,
+        ))
+    canonical_tuple = tuple(canonical)
+    inlet_invalid = any(failure.endswith("raw_inlet_environment") for failure in raw_failures)
+    if inlet_invalid:
+        initial_gain = canonical_tuple[0].humidity_gain_mg_l
+        retention = (
+            canonical_tuple[-1].humidity_gain_mg_l / initial_gain * 100
+            if initial_gain > 0 else 0.0
+        )
+        run = EnvironmentRunResult(
+            environment_id=context.environment_id, duration_seconds=14400,
+            retained_performance_percent=retention, sample_results=(),
+            passed=False, failures=tuple(dict.fromkeys(raw_failures)),
+        )
+    else:
+        run = evaluate_environment_run(canonical_tuple, protocol, context.environment_id)
+    decision_failures = (*raw_failures, *audit_failures)
+    if decision_failures:
+        combined = tuple(dict.fromkeys((*run.failures, *decision_failures)))
+        run = EnvironmentRunResult(
+            environment_id=run.environment_id,
+            duration_seconds=run.duration_seconds,
+            retained_performance_percent=run.retained_performance_percent,
+            sample_results=run.sample_results,
+            passed=False,
+            failures=combined,
+        )
+    canonical_payload = json.dumps(
+        [asdict(item) for item in canonical_tuple], sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    return _LongReplay(
+        run=run, canonical=canonical_tuple,
+        canonical_digest=hashlib.sha256(canonical_payload).hexdigest(),
+    )
 
 
 def _authorized_repeat(second):
@@ -647,10 +765,10 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
         raise ValueError("long runs require three corresponding selected units")
     if any(context.variant_id != selection.variant_id or context.environment_id != selection.environment_id for context in contexts):
         raise ValueError("long run variant/environment mismatch")
-    runs = tuple(result for _, result in resolved)
+    runs = tuple(replay.run for _, replay in resolved)
     checkpoints = []
-    for item, _ in resolved:
-        measurements = read_campaign_measurements(item.context.raw_path)
+    for item, replay in resolved:
+        measurements = replay.canonical
         for minute in range(0, 241, 30):
             index = 0 if minute == 0 else minute - 1
             measurement = measurements[index]
@@ -669,6 +787,9 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
         selection_artifact=selection_path, runs=runs,
         inputs=tuple(item for item, _ in resolved),
         checkpoints=tuple(checkpoints),
+        canonical_raw_digests=tuple(
+            (item.context.run_id, replay.canonical_digest) for item, replay in resolved
+        ),
     )
 
 
@@ -683,6 +804,7 @@ def _final_payload(result):
         "inputs": [_context_dict(item.context) for item in result.inputs],
         "input_identities": _identity_records(result.inputs),
         "checkpoints": [asdict(item) for item in result.checkpoints],
+        "canonical_raw_digests": [list(item) for item in result.canonical_raw_digests],
     }
 
 
