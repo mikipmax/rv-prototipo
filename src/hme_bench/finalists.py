@@ -2,6 +2,7 @@
 
 import hashlib
 import csv
+import datetime
 import gzip
 import math
 import json
@@ -143,6 +144,8 @@ class CheckpointSummary:
     window_start_s: float
     window_end_s: float
     humidity_gain_mg_l: float
+    inlet_temp_c: float
+    inspired_temp_c: float
     pressure_drop_pa: float
     inspired_co2_percent: float
 
@@ -173,6 +176,9 @@ class FinalVariantResult:
     environment_id: str
     status: str
     selection_artifact: Path
+    selection_sha256: str
+    selection_canonical_digest: str
+    selection_minimal: dict
     runs: Tuple[EnvironmentRunResult, ...]
     inputs: Tuple[FinalistRunInput, ...]
     attempt_history: Tuple[AttemptDecision, ...]
@@ -284,6 +290,84 @@ def _load_mass_evidence(context):
     if initial != masses[0] or final != masses[-1]:
         raise ValueError("mass initial/final must match timepoint series")
     return initial, final, len(masses)
+
+
+CONTROLS_SCHEMA = "HME_CONTROLS_V1"
+CONTROLS_EXPECTED = {
+    "schema", "run_id", "session_id", "environment_id", "schedule_sha256",
+    "calibration_sha256", "leak_sha256", "zero_sha256", "controls",
+}
+CONTROL_OBSERVATION_KEYS = {
+    "phase", "control_type", "raw_sha256", "humidity_gain_mg_l",
+    "inspired_temp_c", "inspired_co2_percent", "pressure_drop_pa",
+    "droplets_or_particles",
+}
+CONTROLS_DRIFT_THRESHOLDS = {
+    "humidity_gain_mg_l": (0.5, "humidity"),
+    "inspired_temp_c": (0.5, "temperature"),
+    "inspired_co2_percent": (0.1, "co2"),
+    "pressure_drop_pa": (5.0, "pressure"),
+}
+
+
+def _load_controls_evidence(context):
+    """Replay the structured control session bound to this run; raise on any gap."""
+    payload = json.loads(Path(context.controls_evidence_path).read_text(encoding="utf-8"))
+    if type(payload) is not dict or set(payload) != CONTROLS_EXPECTED:
+        raise ValueError("controls evidence exact schema invalid")
+    if payload["schema"] != CONTROLS_SCHEMA:
+        raise ValueError("controls evidence schema/version mismatch")
+    if payload["run_id"] != context.run_id or payload["environment_id"] != context.environment_id:
+        raise ValueError("controls evidence run_id/environment binding mismatch")
+    if type(payload["session_id"]) is not str or not payload["session_id"].strip():
+        raise ValueError("controls evidence session_id required")
+    for field, expected in (
+        ("schedule_sha256", context.study_manifest_sha256),
+        ("calibration_sha256", context.calibration_evidence_sha256),
+        ("leak_sha256", context.leak_evidence_sha256),
+    ):
+        if not _is_hash(payload[field]) or payload[field].lower() != expected.lower():
+            raise ValueError(f"controls evidence {field} binding mismatch")
+    # Under the structured-evidence approach, zero_sha256 and each observation's
+    # raw_sha256 are declarative provenance (validated as hashes, not re-parsed):
+    # the control session is summarized here rather than replayed from raw files.
+    if not _is_hash(payload["zero_sha256"]):
+        raise ValueError("controls evidence zero_sha256 invalid")
+    observations = payload["controls"]
+    if type(observations) is not list or not observations:
+        raise ValueError("controls evidence requires observations")
+    for observation in observations:
+        if type(observation) is not dict or set(observation) != CONTROL_OBSERVATION_KEYS:
+            raise ValueError("controls observation exact schema invalid")
+        if observation["phase"] not in {"pre", "interleaved", "post"}:
+            raise ValueError("controls observation phase invalid")
+        if observation["control_type"] not in {"blank", "commercial"}:
+            raise ValueError("controls observation control_type invalid")
+        if observation["phase"] == "interleaved" and observation["control_type"] != "commercial":
+            raise ValueError("controls interleaved observation must be commercial")
+        if not _is_hash(observation["raw_sha256"]):
+            raise ValueError("controls observation raw_sha256 invalid")
+        if type(observation["droplets_or_particles"]) is not bool:
+            raise ValueError("controls observation droplets_or_particles must be boolean")
+        for field in CONTROLS_DRIFT_THRESHOLDS:
+            _finite_number(observation[field], f"controls {field}")
+    for control_type in ("blank", "commercial"):
+        items = [item for item in observations if item["control_type"] == control_type]
+        pre = [item for item in items if item["phase"] == "pre"]
+        post = [item for item in items if item["phase"] == "post"]
+        if len(pre) != 1 or len(post) != 1:
+            raise ValueError(f"controls evidence requires one pre and one post {control_type}")
+        baseline = pre[0]
+        for item in items:
+            if item is baseline:
+                continue
+            for field, (limit, code) in CONTROLS_DRIFT_THRESHOLDS.items():
+                if abs(item[field] - baseline[field]) > limit:
+                    raise ValueError(f"controls {code} drift exceeds threshold")
+    if not any(item["phase"] == "interleaved" for item in observations):
+        raise ValueError("controls evidence requires at least one interleaved commercial control")
+    if any(item["droplets_or_particles"] for item in observations):
+        raise ValueError("controls evidence reports a control safety violation")
 
 
 def _open_raw_text(path):
@@ -454,9 +538,7 @@ def _verify_context(context, expected_kind):
     _verify_file(context.calibration_evidence_path, context.calibration_evidence_sha256, "calibration")
     _verify_file(context.leak_evidence_path, context.leak_evidence_sha256, "leak")
     _verify_file(context.controls_evidence_path, context.controls_evidence_sha256, "controls")
-    controls_text = Path(context.controls_evidence_path).read_text(encoding="utf-8").lower()
-    if "droplet" not in controls_text or "particle" not in controls_text:
-        raise ValueError("controls evidence must explicitly cover droplets and particles")
+    _load_controls_evidence(context)
     _verify_file(context.study_manifest_path, context.study_manifest_sha256, "study manifest")
     _verify_file(PROTOCOL_CONFIG, context.protocol_config_sha256, "protocol config")
     if context.attempt_id == 1 and (context.repeat_reason or context.repeat_authorization_evidence_path or context.repeat_authorization_evidence_sha256):
@@ -650,20 +732,77 @@ def _evaluate_long(item, protocol):
     )
 
 
-def _authorized_repeat(second):
-    context = second.context
-    if not context.repeat_reason:
-        raise ValueError("attempt 2 requires predeclared repeat_reason")
-    manifest = Path(context.study_manifest_path).read_text(encoding="utf-8")
-    if context.repeat_reason not in manifest:
-        raise ValueError("repeat_reason was not predeclared in study manifest")
-    if context.repeat_authorization_evidence_path is None:
-        raise ValueError("attempt 2 requires authorization evidence")
+REPEAT_AUTH_SCHEMA = "HME_REPEAT_AUTH_V1"
+REPEAT_AUTH_EXPECTED = {
+    "schema", "original_attempt_id", "repeat_attempt_id", "unit_id",
+    "replicate", "environment_id", "variant_id", "kind",
+    "study_manifest_sha256", "cause", "original_run_id",
+    "original_timestamp_utc", "authorized_timestamp_utc",
+}
+
+
+def _parse_timestamp(value, field):
+    if type(value) is not str or not value:
+        raise ValueError(f"repeat authorization {field} must be a timestamp")
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError(f"repeat authorization {field} is not ISO-8601") from error
+    # Require an explicit offset so ordering never mixes naive/aware datetimes
+    # (a naive value would otherwise raise TypeError and escape the fail-closed gate).
+    if parsed.tzinfo is None:
+        raise ValueError(f"repeat authorization {field} must be timezone-aware UTC")
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _authorized_repeat(first, second):
+    """Require structured authorization bound to the original attempt and identity."""
+    first_ctx, second_ctx = first.context, second.context
+    for field in ("unit_id", "replicate", "environment_id", "variant_id", "kind"):
+        if getattr(first_ctx, field) != getattr(second_ctx, field):
+            raise ValueError(f"repeat authorization {field} differs between attempts")
+    if first_ctx.study_manifest_sha256.lower() != second_ctx.study_manifest_sha256.lower():
+        raise ValueError("repeat authorization study manifest differs between attempts")
+    if not second_ctx.repeat_reason:
+        raise ValueError("repeat authorization requires predeclared repeat_reason")
+    manifest = Path(second_ctx.study_manifest_path).read_text(encoding="utf-8")
+    if second_ctx.repeat_reason not in manifest:
+        raise ValueError("repeat authorization cause not predeclared in study manifest")
+    if second_ctx.repeat_authorization_evidence_path is None:
+        raise ValueError("repeat authorization evidence required")
     _verify_file(
-        context.repeat_authorization_evidence_path,
-        context.repeat_authorization_evidence_sha256,
+        second_ctx.repeat_authorization_evidence_path,
+        second_ctx.repeat_authorization_evidence_sha256,
         "repeat authorization",
     )
+    payload = json.loads(
+        Path(second_ctx.repeat_authorization_evidence_path).read_text(encoding="utf-8")
+    )
+    if type(payload) is not dict or set(payload) != REPEAT_AUTH_EXPECTED:
+        raise ValueError("repeat authorization exact schema invalid")
+    if payload["schema"] != REPEAT_AUTH_SCHEMA:
+        raise ValueError("repeat authorization schema/version mismatch")
+    if (
+        payload["original_attempt_id"] != first_ctx.attempt_id
+        or payload["repeat_attempt_id"] != second_ctx.attempt_id
+    ):
+        raise ValueError("repeat authorization attempt identity mismatch")
+    if payload["original_run_id"] != first_ctx.run_id:
+        raise ValueError("repeat authorization original run mismatch")
+    for field in ("unit_id", "replicate", "environment_id", "variant_id", "kind"):
+        if payload[field] != getattr(second_ctx, field):
+            raise ValueError(f"repeat authorization {field} binding mismatch")
+    if (
+        not _is_hash(payload["study_manifest_sha256"])
+        or payload["study_manifest_sha256"].lower() != second_ctx.study_manifest_sha256.lower()
+    ):
+        raise ValueError("repeat authorization study manifest hash mismatch")
+    if payload["cause"] != second_ctx.repeat_reason:
+        raise ValueError("repeat authorization cause does not match repeat_reason")
+    original_time = _parse_timestamp(payload["original_timestamp_utc"], "original_timestamp_utc")
+    authorized_time = _parse_timestamp(payload["authorized_timestamp_utc"], "authorized_timestamp_utc")
+    if authorized_time < original_time:
+        raise ValueError("repeat authorization timestamp precedes original attempt")
 
 
 def _attempt_record(item, result=None, error=None):
@@ -718,7 +857,7 @@ def _resolve_attempts(inputs, evaluator, protocol):
                 raise ValueError("logical run attempt 2 identity invalid")
             try:
                 _verify_context(attempts[1].context, attempts[1].context.kind)
-                _authorized_repeat(attempts[1])
+                _authorized_repeat(attempts[0], attempts[1])
                 second_result = evaluator(attempts[1], protocol)
             except (ValueError, OSError, csv.Error) as second_error:
                 records.append(_attempt_record(attempts[1], error=second_error))
@@ -1010,6 +1149,19 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
     selection = verify_selection_artifact(selection_path, protocol)
     if selection.status != "APTA PARA ENSAYO LARGO" or selection.environment_id is None:
         raise ValueError("discarded characterization cannot enter long test")
+    selection_sha256 = _sha256(selection_path)
+    selection_canonical = json.dumps(
+        _selection_payload(selection), sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    selection_canonical_digest = hashlib.sha256(selection_canonical).hexdigest()
+    selection_minimal = {
+        "schema_version": SELECTION_SCHEMA,
+        "variant_id": selection.variant_id,
+        "status": selection.status,
+        "environment_id": selection.environment_id,
+        "eligibility": _eligibility_dict(selection.eligibility),
+    }
     resolutions = _resolve_attempts(long_inputs, _evaluate_long, protocol)
     resolved = tuple(
         (resolution.selected_input, resolution.result)
@@ -1037,6 +1189,8 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
                 window_start_s=measurement.window_start_s,
                 window_end_s=measurement.window_end_s,
                 humidity_gain_mg_l=measurement.humidity_gain_mg_l,
+                inlet_temp_c=measurement.inlet_temp_c,
+                inspired_temp_c=measurement.inspired_temp_c,
                 pressure_drop_pa=measurement.pressure_drop_pa,
                 inspired_co2_percent=measurement.inspired_co2_percent,
             ))
@@ -1044,7 +1198,9 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
     return FinalVariantResult(
         variant_id=selection.variant_id, environment_id=selection.environment_id,
         status="APROBADA PARA INTEGRACIÓN" if passed else "DESCARTADA",
-        selection_artifact=selection_path, runs=runs,
+        selection_artifact=selection_path, selection_sha256=selection_sha256,
+        selection_canonical_digest=selection_canonical_digest,
+        selection_minimal=selection_minimal, runs=runs,
         inputs=tuple(item for item, _ in resolved),
         attempt_history=tuple(resolution.decision for resolution in resolutions),
         checkpoints=tuple(checkpoints),
@@ -1056,12 +1212,16 @@ def finalize_variant(selection_artifact, long_inputs, protocol):
 
 
 def _final_payload(result):
-    selection_payload = json.loads(result.selection_artifact.read_text(encoding="utf-8"))
     return {
         "schema_version": FINAL_SCHEMA, "variant_id": result.variant_id,
         "environment_id": result.environment_id, "status": result.status,
-        "selection_artifact": str(result.selection_artifact.resolve()),
-        "eligibility": selection_payload["eligibility"],
+        "selection": {
+            "path": str(result.selection_artifact.resolve()),
+            "sha256": result.selection_sha256,
+            "canonical_digest": result.selection_canonical_digest,
+            "minimal": result.selection_minimal,
+        },
+        "eligibility": result.selection_minimal["eligibility"],
         "runs": [asdict(run) for run in result.runs],
         "inputs": [_context_dict(item.context) for item in result.inputs],
         "input_identities": _identity_records(result.inputs),
@@ -1082,22 +1242,133 @@ def verify_final_artifact(path, protocol):
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if payload.get("schema_version") != FINAL_SCHEMA:
         raise ValueError("final schema invalid")
+    selection = payload.get("selection")
+    if type(selection) is not dict or set(selection) != {"path", "sha256", "canonical_digest", "minimal"}:
+        raise ValueError("final artifact selection custody missing or malformed")
+    _verify_file(selection["path"], selection["sha256"], "selection")
     inputs = _inputs_from_attempt_history_payload(payload.get("attempt_history"))
-    replayed = finalize_variant(payload["selection_artifact"], inputs, protocol)
+    replayed = finalize_variant(selection["path"], inputs, protocol)
     if json.loads(json.dumps(_final_payload(replayed), ensure_ascii=False)) != payload:
         raise ValueError("final artifact semantic mismatch after replay")
     return replayed
 
 
 def write_final_report(path, final_artifact, protocol):
+    """Emit a human custody report rebuilt only from the verified final artifact."""
     result = verify_final_artifact(final_artifact, protocol)
+    artifact_path = Path(final_artifact).resolve()
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    eligibility = result.selection_minimal["eligibility"]
+    contexts = [item.context for item in result.inputs]
+    custody = {item.run_id: item for item in result.custody_summaries}
+    raw_digests = dict(result.canonical_raw_digests)
+
     lines = [
-        "# Informe verificado de finalista HME", "",
+        "# Informe verificado de finalista HME",
+        "",
+        "> Reconstruido íntegramente desde el artefacto final verificado por replay.",
+        "> Banco preclínico. **NO USAR EN HUMANOS.**",
+        "",
+        "## Identidad y estado",
         f"- Variante: `{result.variant_id}`",
         f"- Ambiente peor congelado: `{result.environment_id}`",
-        f"- Estado: **{result.status}**", "",
-        "Decisión reconstruida desde artefacto, archivos crudos y evidencias SHA-256.",
-        "Solo banco. No usar en humanos.", "",
+        f"- Estado: **{result.status}**",
+        f"- Réplicas físicas independientes: {len(result.inputs)}",
+        "",
+        "## Custodia de artefactos (SHA-256)",
+        f"- Artefacto final: `{_sha256(artifact_path)}`",
+        f"- Selección (bytes): `{result.selection_sha256}`",
+        f"- Selección (digest canónico): `{result.selection_canonical_digest}`",
+        f"- Ruta de selección congelada: `{payload['selection']['path']}`",
+        f"- Elegibilidad stage30 artefacto: `{eligibility['stage30_artifact_sha256']}`",
+        f"- Elegibilidad stage30 agenda: `{eligibility['stage30_schedule_sha256']}`",
+        f"- Elegibilidad stage60 artefacto: `{eligibility['stage60_artifact_sha256']}`",
+        f"- Elegibilidad stage60 agenda: `{eligibility['stage60_schedule_sha256']}`",
+        "",
+        "## Unidades físicas y desempeño",
+        "| Réplica | unit_id | run_id | Retención % | Corrida válida |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for run, context in zip(result.runs, contexts):
+        lines.append(
+            f"| {context.replicate} | `{context.unit_id}` | `{context.run_id}` | "
+            f"{run.retained_performance_percent:.2f} | {'sí' if run.passed else 'no'} |"
+        )
+
+    lines += ["", "## Procedencia cruda por corrida (rutas y SHA-256)"]
+    for context in contexts:
+        lines += [
+            f"### `{context.run_id}` (`{context.unit_id}`, réplica {context.replicate})",
+            f"- Agregado: `{Path(context.raw_path).resolve()}` — `{context.raw_sha256.lower()}`",
+            f"- Digest canónico crudo: `{raw_digests.get(context.run_id, '')}`",
+            f"- FLOW/DP: `{Path(context.flow_dp_raw_path).resolve()}` — `{context.flow_dp_raw_sha256.lower()}`",
+            f"- CO2: `{Path(context.co2_raw_path).resolve()}` — `{context.co2_raw_sha256.lower()}`",
+            f"- TRH: `{Path(context.trh_raw_path).resolve()}` — `{context.trh_raw_sha256.lower()}`",
+            f"- Gotas/Partículas: `{Path(context.droplet_particle_evidence_path).resolve()}` — `{context.droplet_particle_evidence_sha256.lower()}`",
+            f"- Calibración: `{context.calibration_evidence_sha256.lower()}` · Fuga: `{context.leak_evidence_sha256.lower()}` · Controles: `{context.controls_evidence_sha256.lower()}`",
+        ]
+
+    lines += ["", "## Historial de intentos"]
+    for decision in result.attempt_history:
+        lines.append(
+            f"- `{decision.unit_id}` / réplica {decision.replicate} / "
+            f"{decision.environment_id}: intento seleccionado {decision.selected_attempt_id}"
+        )
+        for record in decision.attempts:
+            lines.append(
+                f"  - Intento {record.attempt_id}: {record.outcome} · "
+                f"válido={'sí' if record.structurally_valid else 'no'} · "
+                f"digest `{record.context_digest}`"
+                + (f" · fallas: {', '.join(record.failures)}" if record.failures else "")
+            )
+
+    lines += [
+        "",
+        f"## Checkpoints metrológicos ({len(result.checkpoints)} = 9 por réplica × 3)",
+        "| run_id | min | ventana s | Humedad mg/L | Temperatura inlet→insp °C | Presión Pa | CO2 % |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for checkpoint in result.checkpoints:
+        lines.append(
+            f"| `{checkpoint.run_id}` | {checkpoint.timepoint_min} | "
+            f"[{checkpoint.window_start_s:g}, {checkpoint.window_end_s:g}] | "
+            f"{checkpoint.humidity_gain_mg_l:.3f} | "
+            f"{checkpoint.inlet_temp_c:.2f}→{checkpoint.inspired_temp_c:.2f} | "
+            f"{checkpoint.pressure_drop_pa:.2f} | {checkpoint.inspired_co2_percent:.3f} |"
+        )
+
+    lines += [
+        "",
+        "## Custodia metrológica de espacio muerto y masa",
+        "| run_id | Espacio muerto sup. mL | Evidencia espacio muerto | Masa inicial g | Masa final g | Puntos masa | Evidencia masa |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for context in contexts:
+        summary = custody[context.run_id]
+        lines.append(
+            f"| `{summary.run_id}` | {summary.dead_space_upper_bound_ml:.3f} | "
+            f"`{summary.dead_space_evidence_sha256}` | {summary.initial_mass_g:.3f} | "
+            f"{summary.final_mass_g:.3f} | {summary.mass_timepoint_count} | "
+            f"`{summary.mass_evidence_sha256}` |"
+        )
+
+    droplet_failures = sorted({
+        failure for run in result.runs for failure in run.failures if "droplet" in failure
+    })
+    particle_failures = sorted({
+        failure for run in result.runs for failure in run.failures if "particle" in failure
+    })
+    lines += [
+        "",
+        "## Seguridad (gotas y partículas)",
+        "- Gotas detectadas: " + ("ninguna corrida las reporta" if not droplet_failures else ", ".join(droplet_failures)),
+        "- Partículas por encima del control: "
+        + ("ninguna corrida las reporta" if not particle_failures else ", ".join(particle_failures)),
+        "",
+        "## Advertencia",
+        "Las pruebas verdes demuestran coherencia de software/CAD, no eficacia clínica ni",
+        "seguridad en personas. Banco preclínico. **NO USAR EN HUMANOS.**",
+        "",
     ]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 

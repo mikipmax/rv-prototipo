@@ -185,7 +185,9 @@ Archivos:
 
 ### Plan 02, tarea 5: finalistas de cuatro horas
 
-Gran parte del gate está implementada, pero **todavía no está cerrada**.
+Gate de software **cerrado** (2026-06-22). Las cuatro observaciones de la auditoría
+sobre `6370ad9` quedaron corregidas con TDD y revisadas (ver "Cierre de la tarea 5").
+El cierre es **solo de software**: el ensayo físico de cuatro horas sigue pendiente.
 
 Ya existe:
 
@@ -209,33 +211,59 @@ Archivos:
 - `data/templates/cartridge_four_hour_results.csv`
 - `reports/cartridge-finalists.md`
 
-## Trabajo pendiente inmediato
+## Cierre de la tarea 5 (2026-06-22)
 
-La última auditoría de calidad sobre `6370ad9` encontró cuatro problemas aún abiertos. Se inició un agente para corregirlos, pero fue interrumpido antes de editar; el worktree quedó limpio. El siguiente agente debe empezar aquí:
+La auditoría de calidad sobre `6370ad9` había dejado cuatro problemas abiertos. Quedaron
+resueltos en `src/hme_bench/finalists.py` con TDD (test que falla primero, luego código mínimo):
 
-1. **Controles de sesión no tienen replay semántico completo.**  
-   En `src/hme_bench/finalists.py`, función `_verify_context` alrededor de líneas 437–461, `controls_evidence` todavía se trata principalmente como archivo/keywords. Debe reemplazarse por evidencia estructurada, ligada a sesión/ambiente/agenda, con zero/leak/calibración y controles pre/inter/post derivados de raw y umbrales de deriva.
+1. **Controles con replay semántico.** Schema estructurado `HME_CONTROLS_V1` (loader
+   `_load_controls_evidence`, usado en `_verify_context`): ligado por hash a run / sesión /
+   ambiente / agenda (study manifest) / calibración / fuga / cero, con observaciones
+   pre/inter/post (exige ≥1 intercalado), umbrales de deriva reusando los de `screening.py`
+   y bloqueo por gotas/partículas. Cualquier deriva, binding o estructura inválida hace
+   fallar la sesión (fail-closed). Los `raw_sha256`/`zero_sha256` son procedencia declarativa
+   bajo el enfoque de evidencia estructurada (no re-parseo de raw separados).
 
-2. **Autorización de repetición aún es demasiado libre.**  
-   `_resolve_attempts` alrededor de línea 693 ya conserva historial, pero debe exigir autorización JSON estructurada ligada al intento original, repetición, identidad lógica, causa, manifest hash y timestamp previo. Ambos intentos deben compartir `variant_id`, `kind`, unidad, réplica, ambiente y study manifest.
+2. **Autorización de repetición estructurada.** `HME_REPEAT_AUTH_V1`
+   (`_authorized_repeat(first, second)`): liga intento original, repetición, identidad
+   lógica, causa (predeclarada en el manifest), hash del manifest y timestamps **tz-aware
+   UTC** (un timestamp naive se rechaza limpio, no crashea). Ambos intentos deben compartir
+   `variant_id`, `kind`, unidad, réplica, ambiente y study manifest.
 
-3. **El artefacto final no congela completamente la selección.**  
-   `_final_payload` alrededor de línea 1058 debe guardar y verificar ruta resuelta, SHA-256 de bytes, digest canónico y payload mínimo de selection. Hoy el verificador puede reabrir lo que exista después en la ruta.
+3. **Selección congelada en el artefacto final.** `finalize_variant`/`_final_payload`
+   guardan ruta resuelta + SHA-256 de bytes + digest canónico + payload mínimo de la
+   selección; `verify_final_artifact` re-verifica los bytes del archivo de selección antes
+   de reusarlo, así que ya no se puede reabrir lo que exista después en la ruta.
 
-4. **Reporte humano final demasiado corto.**  
-   `write_final_report` alrededor de línea 1092 debe generarse solo desde artifact final verificado e incluir custodia: artifact/selection/eligibility hashes, 3 unidades, historial de intentos, 27 checkpoints, humedad/temperatura/presión/CO2/espacio muerto/gotas/partículas/masa y rutas/hashes raw/evidencias.
+4. **Reporte humano con custodia completa.** `write_final_report` se genera solo desde el
+   artifact final verificado e incluye hashes artifact/selección/elegibilidad, 3 unidades,
+   historial de intentos, 27 checkpoints (humedad/temperatura/presión/CO2), custodia de
+   espacio muerto y masa, gotas/partículas y rutas+hashes de crudos/evidencias.
+   `CheckpointSummary` ganó temperatura inlet/inspirada para el dato real del reporte.
 
-Después de corregir:
+Verificación fresca (solo `src/hme_bench/finalists.py` y `tests/test_finalists.py` tocados):
 
-```powershell
-python -m pytest tests/test_finalists.py tests/test_cartridge_four_hour_docs.py -q
-python -m pytest -q
-python -m compileall -q src tests
-git diff --check
-git status --short
+```text
+python -m pytest tests/test_finalists.py tests/test_cartridge_four_hour_docs.py -q : 35 passed
+python -m pytest -q : 410 passed
+python -m compileall -q src tests : PASS
+git diff --check : PASS (solo avisos benignos de CRLF por SMB)
 ```
 
-Luego pedir una revisión independiente de requisitos y otra de calidad para la tarea 5. No marcar Plan 02 como cerrado hasta que no queden issues Critical/Important.
+Revisiones independientes (requisitos + calidad): los cuatro requisitos cumplen y **no
+quedan issues Critical/Important**. Un hallazgo Important (TypeError por timestamp naive)
+fue corregido en el mismo pase. **Plan 02 tarea 5 cerrado desde software.**
+
+Pendientes Minor (no bloquean, anotados para otra sesión):
+
+- `original_run_id` en la autorización de repetición es prácticamente tautológico porque
+  ambos intentos comparten `run_id`; forzar `run_id` distinto entre intentos obligaría a
+  regenerar la metadata de los canales crudos de cuatro horas. No hecho.
+- Endurecimiento opcional: pasar los controles de hashes declarativos a re-parseo de
+  archivos crudos separados (como `finalize_screening_session`). Decisión del usuario.
+
+El trabajo físico y Plan 03 siguen BLOQUEADOS (ver más abajo): el verde de las pruebas
+demuestra coherencia de software/CAD, no eficacia ni seguridad en personas.
 
 ## Trabajo físico pendiente
 
